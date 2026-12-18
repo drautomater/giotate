@@ -2,9 +2,9 @@
 
 A free voice keyboard for Android. Tap the mic, talk, and clean text lands in whatever app you are typing in. It fixes grammar, drops filler words, learns your names and spellings, and can rewrite selected text from a spoken instruction.
 
-[![Watch the GIOTATE setup walkthrough](docs/setup-walkthrough.png)](docs/setup-walkthrough.mp4)
+![GIOTATE setup walkthrough: download, install, allow the mic, turn on the keyboard, add a Groq key, talk](docs/setup-walkthrough.gif)
 
-**[Watch the setup video](docs/setup-walkthrough.mp4)** (52 seconds, illustrated, no sound) or follow the [written setup guide](docs/setup-guide.md).
+Illustrated walkthrough. You can also [download the video](../../raw/main/docs/setup-walkthrough.mp4) (52 seconds, no sound) or follow the [written setup guide](docs/setup-guide.md).
 
 ## What it does
 
