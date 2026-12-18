@@ -2,7 +2,9 @@
 
 A free voice keyboard for Android. Tap the mic, talk, and clean text lands in whatever app you are typing in. It fixes grammar, drops filler words, learns your names and spellings, and can rewrite selected text from a spoken instruction.
 
-> **Video walkthrough:** _add your link here_
+[![Watch the GIOTATE setup walkthrough](docs/setup-walkthrough.png)](docs/setup-walkthrough.mp4)
+
+**[Watch the setup video](docs/setup-walkthrough.mp4)** (52 seconds, illustrated, no sound) or follow the [written setup guide](docs/setup-guide.md).
 
 ## What it does
 
@@ -17,9 +19,9 @@ A free voice keyboard for Android. Tap the mic, talk, and clean text lands in wh
 
 1. Download **GIOTATE.apk** from the [latest release](../../releases/latest) on your Android phone.
 2. Open it. Android will ask you to allow installs from your browser or Files app. This is normal for apps outside the Play Store.
-3. Open GIOTATE and tap through the three setup steps: allow the microphone, turn the keyboard on, switch to it.
+3. Open GIOTATE and do the first two setup steps: allow the microphone and turn the keyboard on.
 4. Get a free Groq key (below) and paste it in the app.
-5. Open any app, tap a text box, switch to GIOTATE with the keyboard icon in the bottom corner, and tap the mic.
+5. Open any app, tap a text box, and switch to GIOTATE with the keyboard icon in the bottom corner. It starts listening by itself. Talk, then tap the red stop button. Tap the mic to go again.
 
 ## Get your free Groq key
 
