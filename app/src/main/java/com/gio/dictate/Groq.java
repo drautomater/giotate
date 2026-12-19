@@ -89,7 +89,7 @@ final class Groq {
         o.write(wav(normalise(pcm)));
         o.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         String body = post("audio/transcriptions", key,
-                "multipart/form-data; boundary=" + boundary, o.toByteArray());
+                "multipart/form-data; boundary=" + boundary, o.toByteArray(), 30000);
         try {
             return new JSONObject(body).optString("text", "").trim();
         } catch (Exception e) {
@@ -110,12 +110,12 @@ final class Groq {
             String body;
             try {
                 body = post("chat/completions", key, "application/json",
-                        req.toString().getBytes(StandardCharsets.UTF_8));
+                        req.toString().getBytes(StandardCharsets.UTF_8), 15000);
             } catch (IOException e) {
                 if (e.getMessage() == null || !e.getMessage().startsWith("Groq error 400")) throw e;
                 req.remove("reasoning_effort"); // model without reasoning controls
                 body = post("chat/completions", key, "application/json",
-                        req.toString().getBytes(StandardCharsets.UTF_8));
+                        req.toString().getBytes(StandardCharsets.UTF_8), 15000);
             }
             String out = new JSONObject(body).getJSONArray("choices").getJSONObject(0)
                     .getJSONObject("message").optString("content", "");
@@ -147,12 +147,25 @@ final class Groq {
                 + "\"\r\n\r\n" + value + "\r\n").getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String post(String path, String key, String contentType, byte[] data)
+    private static final java.util.Set<HttpURLConnection> LIVE =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<HttpURLConnection>());
+
+    /** Drops every request in flight. Used when the keyboard gives up waiting. */
+    static void abortAll() {
+        final HttpURLConnection[] all;
+        synchronized (LIVE) { all = LIVE.toArray(new HttpURLConnection[0]); LIVE.clear(); }
+        if (all.length == 0) return;
+        new Thread(() -> { for (HttpURLConnection c : all) try { c.disconnect(); } catch (Throwable ignored) { } }).start();
+    }
+
+    private static String post(String path, String key, String contentType, byte[] data, int readMs)
             throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(BASE + path).openConnection();
+        LIVE.add(c);
         try {
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(60000);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(readMs);
+            c.setUseCaches(false);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Authorization", "Bearer " + key);
@@ -167,6 +180,7 @@ final class Groq {
             if (code >= 400) throw new IOException(friendly(code, body));
             return body;
         } finally {
+            LIVE.remove(c);
             c.disconnect();
         }
     }

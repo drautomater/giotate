@@ -25,6 +25,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -42,7 +43,18 @@ public class DictateIME extends InputMethodService {
     private static final int TEXT = 0xFF8C96A3, WARN = 0xFFFF8A80, INK = 0xFF06140C;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService pool = Executors.newSingleThreadExecutor();
+    // cached pool: a stuck network call can never block the next dictation
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private static final long TRANSCRIBE_LIMIT_MS = 35000, POLISH_LIMIT_MS = 15000;
+
+    private WaveView wave;
+    private volatile int peak; // loudest sample in this recording, to spot a silent mic
+    private byte[] retryAudio; // kept after a failure so a tap on the banner can retry
+    private boolean retryCommand;
+    private String retrySel = "";
+    private volatile String pendingRaw; // transcript waiting on the polish step
+    private int watchJob = -1;
+    private final Runnable watchdog = () -> onWatchdog();
 
     private TextView status, micLabel;
     private LinearLayout mic;
@@ -97,15 +109,23 @@ public class DictateIME extends InputMethodService {
         root.setBackgroundColor(BG);
         root.setPadding(dp(8), dp(4), dp(8), dp(10));
 
+        // banner: live sound wave with the status or your words on top
+        FrameLayout banner = new FrameLayout(this);
+        wave = new WaveView(this);
+        banner.addView(wave, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(this);
         status.setTextColor(TEXT);
-        status.setTextSize(12);
+        status.setTextSize(13);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(0, dp(4), 0, dp(7));
-        status.setMaxLines(1);
+        status.setPadding(dp(10), 0, dp(10), 0);
+        status.setMaxLines(2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        status.setOnClickListener(v -> { if (setupProblem() != null) openApp(); });
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        status.setShadowLayer(dp(6), 0, 0, BG);
+        status.setOnClickListener(v -> onBannerTap());
+        banner.addView(status, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(52));
+        blp.setMargins(0, dp(2), 0, dp(6));
+        root.addView(banner, blp);
 
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -157,7 +177,9 @@ public class DictateIME extends InputMethodService {
         row.addView(back, lp(1.3f));
         row.addView(enter, lp(1.3f));
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        setState(IDLE, null);
+        // the system can rebuild the view mid-dictation: keep the real state, never reset to idle
+        setState(state, state == REC ? "Listening. Tap stop when done"
+                : state == BUSY ? "Transcribing..." : null);
         return root;
     }
 
@@ -246,7 +268,7 @@ public class DictateIME extends InputMethodService {
     }
 
     private void onMicInner(boolean command) {
-        if (state == BUSY) return;
+        if (state == BUSY) { status.setText("Still working. Tap X to cancel"); return; }
         if (state == REC) {
             if (command && !commandMode) { // switch the live recording into an edit instruction
                 commandMode = true;
@@ -286,14 +308,29 @@ public class DictateIME extends InputMethodService {
         }
         pcm = new ByteArrayOutputStream();
         recording = true;
+        peak = 0;
+        retryAudio = null;
         final AudioRecord r = rec;
         final ByteArrayOutputStream out = pcm;
+        final WaveView wv = wave;
         recThread = new Thread(() -> {
-            byte[] buf = new byte[3200];
+            byte[] buf = new byte[1280]; // 40 ms per read, smooth enough for the wave
             while (recording) {
                 int n = r.read(buf, 0, buf.length);
                 if (n > 0) {
                     synchronized (out) { out.write(buf, 0, n); }
+                    double sum = 0;
+                    int pk = 0;
+                    for (int i = 0; i + 1 < n; i += 2) {
+                        int v = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                        sum += (double) v * v;
+                        pk = Math.max(pk, Math.abs(v));
+                    }
+                    if (pk > peak) peak = pk;
+                    double rms = Math.sqrt(sum / Math.max(1, n / 2));
+                    double db = 20 * Math.log10(Math.max(rms, 1) / 32768.0);
+                    float lv = (float) Math.max(0, Math.min(1, (db + 58) / 46));
+                    if (wv != null) wv.push(lv);
                     if (out.size() >= MAX_BYTES) {
                         ui.post(() -> { if (state == REC) stopRecording(false); });
                         break;
@@ -339,6 +376,11 @@ public class DictateIME extends InputMethodService {
         if (pcm != null) { synchronized (pcm) { data = pcm.toByteArray(); } }
         if (cancel) { setState(IDLE, "Cancelled"); return; }
         if (data.length < Groq.SAMPLE_RATE * 2 * 4 / 10) { setState(IDLE, "Too short, try again"); return; }
+        if (peak < 60) {
+            // the recorder ran but got pure silence: the mic is blocked, muted or held by another app
+            warn("The mic picked up no sound. Check the phone's mic privacy switch or close other apps using the mic");
+            return;
+        }
         process(data, commandMode, selected);
     }
 
@@ -354,25 +396,32 @@ public class DictateIME extends InputMethodService {
         final String hints = Learner.hints(this);
         final String style = Prefs.sp(this).getString(Prefs.STYLE, "").trim();
         final boolean polish = Prefs.sp(this).getBoolean(Prefs.POLISH, true);
+        retryAudio = data;
+        retryCommand = command;
+        retrySel = sel;
+        pendingRaw = null;
         setState(BUSY, "Transcribing...");
+        armWatchdog(myJob, TRANSCRIBE_LIMIT_MS);
         pool.execute(() -> {
             try {
                 String text = Groq.transcribe(key, stt, lang, vocab, data);
-                if (text.isEmpty()) { finish(myJob, null, "Didn't catch that"); return; }
+                if (text.isEmpty()) { finish(myJob, null, "Didn't catch that, try again"); return; }
                 text = Learner.apply(ctx, Prefs.applySnippets(ctx, text));
+                if (!command) pendingRaw = text; // if polishing stalls we still type this
+                say(myJob, "\u201C" + text + "\u201D");
                 String v = vocab.length() > 3000 ? vocab.substring(0, 3000) : vocab;
                 String extra = (v.isEmpty() ? "" : " Spell these names exactly: " + v + ".")
                         + hints + (style.isEmpty() ? "" : " Style: " + style);
                 String out = text;
                 if (command) {
-                    say(myJob, "Writing...");
+                    ui.post(() -> armWatchdog(myJob, POLISH_LIMIT_MS + 5000));
                     String user = "<instruction>\n" + text + "\n</instruction>";
                     if (!sel.trim().isEmpty())
                         user = "<selected_text>\n" + sel + "\n</selected_text>\n" + user;
                     out = Groq.chat(key, llm, Groq.COMMAND_SYSTEM + extra, user);
                     if (out.isEmpty()) { finish(myJob, null, "AI returned nothing"); return; }
                 } else if (polish && text.split("\\s+").length >= 5) {
-                    say(myJob, "Polishing...");
+                    ui.post(() -> armWatchdog(myJob, POLISH_LIMIT_MS));
                     try {
                         String p = Groq.chat(key, llm, Groq.POLISH_SYSTEM + extra,
                                 "<dictation>\n" + text + "\n</dictation>")
@@ -385,14 +434,54 @@ public class DictateIME extends InputMethodService {
                     }
                 }
                 finish(myJob, Learner.apply(ctx, Prefs.applySnippets(ctx, out)), null);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 String m = e.getMessage();
-                if (e instanceof java.net.UnknownHostException
-                        || e instanceof java.net.SocketTimeoutException
+                if (e instanceof java.net.SocketTimeoutException) m = "Groq took too long to answer";
+                else if (e instanceof java.net.UnknownHostException
                         || e instanceof java.net.ConnectException) m = "No internet connection";
-                finish(myJob, null, m == null ? "Something went wrong" : m);
+                else if (!(e instanceof java.io.IOException)) {
+                    try { Prefs.sp(ctx).edit().putString(Crash.LAST, Crash.trace(e)).apply(); }
+                    catch (Throwable ignored) { }
+                    m = "Error. Open the GIOTATE app to see the report";
+                }
+                finish(myJob, null, (m == null ? "Something went wrong" : m) + ". Tap here to retry");
             }
         });
+    }
+
+    private void armWatchdog(int myJob, long ms) {
+        if (myJob != job || state != BUSY) return;
+        watchJob = myJob;
+        ui.removeCallbacks(watchdog);
+        ui.postDelayed(watchdog, ms);
+    }
+
+    /** Nothing came back in time: never leave the keyboard stuck on the loading state. */
+    private void onWatchdog() {
+        if (watchJob != job || state != BUSY) return;
+        String raw = pendingRaw;
+        Groq.abortAll();
+        if (raw != null) { // transcript arrived, only the clean-up stalled: type the raw words
+            int j = job;
+            finish(j, raw, null);
+            return;
+        }
+        job++;
+        warn("Groq took too long to answer. Check your internet, then tap here to retry");
+    }
+
+    private void onBannerTap() {
+        if (setupProblem() != null) { openApp(); return; }
+        if (state == IDLE && retryAudio != null) {
+            byte[] a = retryAudio;
+            commandMode = retryCommand;
+            process(a, retryCommand, retrySel);
+        }
+    }
+
+    private void warn(String msg) {
+        setState(IDLE, msg);
+        status.setTextColor(WARN);
     }
 
     private void say(int myJob, String msg) {
@@ -402,17 +491,20 @@ public class DictateIME extends InputMethodService {
     private void finish(int myJob, String text, String error) {
         ui.post(() -> {
             if (myJob != job) return; // cancelled
+            ui.removeCallbacks(watchdog);
+            job++; // a late reply for this dictation can never type twice
             if (text == null) {
-                setState(IDLE, error);
-                status.setTextColor(WARN);
+                warn(error);
                 return;
             }
+            retryAudio = null;
             Prefs.addHistory(this, text);
             InputConnection ic = getCurrentInputConnection();
             int words = text.trim().split("\\s+").length;
             if (ic == null) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 cm.setPrimaryClip(ClipData.newPlainText("GIOTATE", text));
+                retryAudio = null;
                 setState(IDLE, "Copied to clipboard (" + words + " words)");
                 return;
             }
@@ -428,7 +520,7 @@ public class DictateIME extends InputMethodService {
             Learner.countWords(this, words);
             EditorInfo ei = getCurrentInputEditorInfo();
             if (!commandMode) Learner.remember(this, text, ei == null ? "" : ei.packageName);
-            setState(IDLE, "Done, " + words + " words. Tap the mic to keep going");
+            setState(IDLE, "\u2713 " + text.trim().replaceAll("\\s+", " "));
             if (Prefs.sp(this).getBoolean(Prefs.AUTO_RETURN, false) && Build.VERSION.SDK_INT >= 28) {
                 ui.postDelayed(() -> {
                     try {
@@ -518,7 +610,12 @@ public class DictateIME extends InputMethodService {
     // ---------- ui helpers ----------
     private void setState(int s, String msg) {
         state = s;
+        if (s != BUSY) ui.removeCallbacks(watchdog);
         if (status == null) return;
+        if (wave != null)
+            wave.setMode(s == REC ? WaveView.LIVE : s == BUSY ? WaveView.WORKING : WaveView.IDLE,
+                    s == REC ? GREEN : s == BUSY ? AMBER : GREEN);
+        status.setAlpha(s == REC ? 0.85f : 1f);
         status.setTextColor(TEXT);
         if (msg == null) {
             msg = setupProblem();
