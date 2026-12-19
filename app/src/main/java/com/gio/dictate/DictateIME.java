@@ -25,7 +25,6 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -109,21 +108,22 @@ public class DictateIME extends InputMethodService {
         root.setBackgroundColor(BG);
         root.setPadding(dp(8), dp(4), dp(8), dp(10));
 
-        // banner: live sound wave with the status or your words on top
-        FrameLayout banner = new FrameLayout(this);
+        // banner: the status or your words, with the live sound wave underneath (never overlapping)
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.VERTICAL);
         wave = new WaveView(this);
-        banner.addView(wave, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(this);
         status.setTextColor(TEXT);
         status.setTextSize(13);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(dp(10), 0, dp(10), 0);
+        status.setPadding(dp(10), dp(2), dp(10), dp(2));
         status.setMaxLines(2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        status.setShadowLayer(dp(6), 0, 0, BG);
         status.setOnClickListener(v -> onBannerTap());
-        banner.addView(status, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(52));
+        wave.setOnClickListener(v -> onBannerTap());
+        banner.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        banner.addView(wave, new LinearLayout.LayoutParams(-1, dp(30)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.setMargins(0, dp(2), 0, dp(6));
         root.addView(banner, blp);
 
@@ -158,9 +158,9 @@ public class DictateIME extends InputMethodService {
         repeatable(back, () -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL));
         ImageView enter = iconKey(R.drawable.ic_enter, KEY);
         enter.setOnClickListener(v -> enter());
-        row.addView(globe, lp(1f));
-        row.addView(add, lp(1f));
-        row.addView(ai, lp(1f));
+        row.addView(globe, lp(1.15f));
+        row.addView(add, lp(1.15f));
+        row.addView(ai, lp(1.15f));
         TextView space = new TextView(this);
         space.setText("space");
         space.setTextColor(TEXT);
@@ -172,10 +172,10 @@ public class DictateIME extends InputMethodService {
             InputConnection sic = getCurrentInputConnection();
             if (sic != null) sic.commitText(" ", 1);
         });
-        row.addView(mic, lp(2.4f));
-        row.addView(space, lp(1.7f));
-        row.addView(back, lp(1.3f));
-        row.addView(enter, lp(1.3f));
+        row.addView(mic, lp(2.3f));
+        row.addView(space, lp(1.5f));
+        row.addView(back, lp(1.2f));
+        row.addView(enter, lp(1.2f));
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
         // the system can rebuild the view mid-dictation: keep the real state, never reset to idle
         setState(state, state == REC ? "Listening. Tap stop when done"
@@ -187,7 +187,7 @@ public class DictateIME extends InputMethodService {
         ImageView v = new ImageView(this);
         v.setImageResource(res);
         v.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        v.setPadding(dp(14), dp(14), dp(14), dp(14));
+        v.setPadding(dp(2), dp(18), dp(2), dp(18)); // icon stays about 24dp even on narrow keys
         v.setBackground(round(color));
         v.setClickable(true);
         return v;
@@ -615,7 +615,6 @@ public class DictateIME extends InputMethodService {
         if (wave != null)
             wave.setMode(s == REC ? WaveView.LIVE : s == BUSY ? WaveView.WORKING : WaveView.IDLE,
                     s == REC ? GREEN : s == BUSY ? AMBER : GREEN);
-        status.setAlpha(s == REC ? 0.85f : 1f);
         status.setTextColor(TEXT);
         if (msg == null) {
             msg = setupProblem();
