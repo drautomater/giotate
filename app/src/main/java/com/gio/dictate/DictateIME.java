@@ -151,6 +151,8 @@ public class DictateIME extends InputMethodService {
         micLabel.setTextSize(15);
         micLabel.setTypeface(Typeface.DEFAULT_BOLD);
         micLabel.setPadding(dp(8), 0, 0, 0);
+        micLabel.setSingleLine(true); // never wrap into a column of letters on narrow phones
+        micLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mic.addView(micLabel);
         mic.setOnClickListener(v -> onMic(false));
 
@@ -172,8 +174,8 @@ public class DictateIME extends InputMethodService {
             InputConnection sic = getCurrentInputConnection();
             if (sic != null) sic.commitText(" ", 1);
         });
-        row.addView(mic, lp(2.3f));
-        row.addView(space, lp(1.5f));
+        row.addView(mic, lp(2.6f));
+        row.addView(space, lp(1.3f));
         row.addView(back, lp(1.2f));
         row.addView(enter, lp(1.2f));
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -630,6 +632,9 @@ public class DictateIME extends InputMethodService {
         micIcon.setColorFilter(ink);
         micLabel.setTextColor(ink);
         micLabel.setText(s == REC ? "0:00" : s == BUSY ? "Working" : "Talk");
+        // while working the label stands alone so it has the whole key to itself
+        micIcon.setVisibility(s == BUSY ? View.GONE : View.VISIBLE);
+        micLabel.setPadding(s == BUSY ? 0 : dp(8), 0, 0, 0);
         if (s == REC) { recStart = System.currentTimeMillis(); ui.postDelayed(tick, 500); }
         globe.setImageResource(s == IDLE ? R.drawable.ic_keyboard : R.drawable.ic_close);
         boolean aiOn = s == IDLE || (s == REC && !commandMode);
