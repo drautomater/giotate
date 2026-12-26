@@ -33,7 +33,6 @@ public class MainActivity extends Activity {
             MUTED = 0xFF8C96A3, ACCENT = 0xFF2FBF71, DARK = 0xFF06140C, WARN = 0xFFFF8A80;
 
     private EditText key, style, vocab, snippets, learned, stt, llm, lang;
-    private Switch polish, autoListen, autoReturn;
     private TextView pillMic, pillKb, pillKey, keyStatus;
     private String vocabLoaded = "", learnedLoaded = "";
     private boolean built;
@@ -50,9 +49,33 @@ public class MainActivity extends Activity {
         try {
             buildUi();
             built = true;
+            showPrivacyOnce();
         } catch (Throwable t) {
             showError("GIOTATE hit an error while opening. Screenshot this for Claude:", Crash.trace(t));
         }
+    }
+
+    /** One-time notice: what leaves the phone and when the mic is on. */
+    private void showPrivacyOnce() {
+        final SharedPreferences sp = Prefs.sp(this);
+        if (sp.getBoolean("privacy_ok_120", false)) return;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("How GIOTATE uses your voice")
+                .setMessage("The microphone is only on while the big button is red. "
+                        + (Prefs.autoListen(this) ? "It comes on by itself when you switch to GIOTATE. You can turn that "
+                        + "off below, under Behaviour. " : "You can make it start by itself when you switch to GIOTATE, "
+                        + "under Behaviour. ")
+                        + "What you say is sent to Groq (groq.com) to turn it into text, and the text may be sent once "
+                        + "more to tidy it up.\n\n"
+                        + "Edit also sends the text you selected. Reply also sends the message you copied, and only "
+                        + "when you tap Reply.\n\n"
+                        + "Three things stay on this phone only: recordings made without internet (until they can be "
+                        + "typed up), your saved messages, and the last few things you copied, for a day, so you can "
+                        + "paste them again. You can turn that last one off under Copy and paste.\n\n"
+                        + "Nothing else you type or copy is sent anywhere, and GIOTATE never listens in password boxes.")
+                .setCancelable(false)
+                .setPositiveButton("Got it", (d, w) -> sp.edit().putBoolean("privacy_ok_120", true).apply())
+                .show();
     }
 
     private void showError(String heading, String detail) {
@@ -79,12 +102,12 @@ public class MainActivity extends Activity {
         col.setPadding(dp(16), dp(28), dp(16), dp(40));
 
         // header
-        TextView title = text("GIOTATE", 30, INK, true);
+        TextView title = text(getString(R.string.app_name), 30, INK, true);
         col.addView(title);
         long words = sp.getLong(Learner.WORDS, 0);
         TextView sub = text(words > 0
                 ? NumberFormat.getIntegerInstance().format(words) + " words dictated"
-                : "Talk instead of typing. No limits.", 14, MUTED, false);
+                : "Talk instead of typing.", 14, MUTED, false);
         sub.setPadding(0, dp(2), 0, dp(10));
         col.addView(sub);
 
@@ -115,21 +138,98 @@ public class MainActivity extends Activity {
 
         // behaviour
         LinearLayout beh = card(col, "Behaviour");
-        autoListen = toggle("Start listening when I switch to it", sp.getBoolean(Prefs.AUTO_LISTEN, true));
-        beh.addView(autoListen);
-        autoReturn = toggle("Go back to my normal keyboard after each dictation",
-                sp.getBoolean(Prefs.AUTO_RETURN, false));
-        beh.addView(autoReturn);
-        polish = toggle("AI polish every dictation", sp.getBoolean(Prefs.POLISH, true));
-        beh.addView(polish);
+        final Switch listen = toggle("Start listening when I switch to it", Prefs.AUTO_LISTEN, Prefs.autoListen(this));
+        beh.addView(listen);
+        final Switch stop = toggle("Stop by itself when I go quiet", Prefs.AUTO_STOP, sp.getBoolean(Prefs.AUTO_STOP, false));
+        beh.addView(stop);
+        TextView hands = button("Turn on hands-free (both above)", false);
+        hands.setOnClickListener(v -> {
+            listen.setChecked(true);
+            stop.setChecked(true);
+            Toast.makeText(this, "Switch to GIOTATE and just talk", Toast.LENGTH_SHORT).show();
+        });
+        beh.addView(hands);
+        beh.addView(caption("Hands-free: switch to GIOTATE, talk, stop talking. Your words are typed with no taps."));
+        beh.addView(toggle("Go back to my normal keyboard after each dictation", Prefs.AUTO_RETURN,
+                sp.getBoolean(Prefs.AUTO_RETURN, false)));
+        beh.addView(caption("Leave this off and GIOTATE stays until you tap the keyboard key."));
+        beh.addView(toggle("Offer Reply when I copy a message", Prefs.REPLY, sp.getBoolean(Prefs.REPLY, true)));
+        beh.addView(caption("Copy a message someone sent you and the purple button says Reply. "
+                + "The message goes to Groq only if you tap it."));
+        beh.addView(toggle("Show my words while I talk", Prefs.LIVE, Prefs.live(this)));
+        beh.addView(caption("A rough preview. The final text is still made from the whole recording. "
+                + "Uses extra Groq requests, up to 40 a day."));
+        beh.addView(toggle("Match the app (chat or email)", Prefs.APP_TONE, sp.getBoolean(Prefs.APP_TONE, true)));
+        beh.addView(toggle("Tidy up every dictation", Prefs.POLISH, sp.getBoolean(Prefs.POLISH, true)));
+        if (Prefs.greek(this)) {
+            beh.addView(toggle("Translate as I talk", Prefs.TRANSLATE, Prefs.translate(this)));
+            beh.addView(caption("Speak English and it types Greek. Speak Greek and it types English. The Translate button "
+                    + "above the mic is the same switch."));
+        }
+        beh.addView(caption("No internet? Keep talking. Your recording stays on this phone and is typed up when you are "
+                + "back online."));
+        final int waiting = Waiting.count(this);
+        if (waiting > 0) {
+            TextView del = button(waiting == 1 ? "Delete the recording that is waiting" : "Delete the " + waiting
+                    + " recordings that are waiting", false);
+            del.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                    .setMessage("Delete without typing up? This can't be undone.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Delete", (d, w) -> { Waiting.deleteAll(this); del.setVisibility(View.GONE); })
+                    .show());
+            beh.addView(del);
+        }
         beh.addView(caption("Writing style (optional)"));
         style = input(sp.getString(Prefs.STYLE, ""), "e.g. Casual and short, like a text message", false);
         beh.addView(style);
 
+        // typing
+        LinearLayout typ = card(col, "Typing");
+        typ.addView(toggle("Correct my spelling as I type", Prefs.AUTO_FIX, sp.getBoolean(Prefs.AUTO_FIX, true)));
+        typ.addView(caption("The green word in the middle is what space will type. Backspace straight after puts "
+                + "yours back, and it won't change that word again."));
+        typ.addView(toggle("Swipe across the letters to type", Prefs.SWIPE, sp.getBoolean(Prefs.SWIPE, true)));
+        typ.addView(toggle("Show a row of numbers", Prefs.NUMBERS, sp.getBoolean(Prefs.NUMBERS, true)));
+        typ.addView(toggle("I also speak and type Greek", Prefs.GREEK, Prefs.greek(this)));
+        typ.addView(caption("Slide along the space bar to change between English and Greek letters. It also tells apart English and Greek when you talk."));
+        typ.addView(toggle("Open on the letters instead of Talk", Prefs.LETTERS_FIRST, sp.getBoolean(Prefs.LETTERS_FIRST, false)));
+        typ.addView(caption("Typing works without internet. It learns your words from what you type and dictate, and "
+                + "keeps them on this phone. Hold a suggestion to remove it."));
+        TextView forget = button("Forget the words it learned", false);
+        forget.setOnClickListener(v -> {
+            Typist.forgetAll(this);
+            Toast.makeText(this, "Forgotten", Toast.LENGTH_SHORT).show();
+        });
+        typ.addView(forget);
+
+        // saved messages
+        LinearLayout msg = card(col, "Saved messages");
+        msg.addView(caption("For messages you send again and again. Give each one a short name, like pickup info. Then say "
+                + "just the name, or type it and tap it above the letters, and the whole message goes in."));
+        savedList = new LinearLayout(this);
+        savedList.setOrientation(LinearLayout.VERTICAL);
+        msg.addView(savedList);
+        TextView addMsg = button("Add a message", true);
+        addMsg.setOnClickListener(v -> editSaved(null));
+        msg.addView(addMsg);
+        showSaved();
+
+        // clipboard
+        LinearLayout clip = card(col, "Copy and paste");
+        clip.addView(toggle("Remember what I copy", Clips.PREF, Clips.on(this)));
+        clip.addView(caption("The last 10 things you copied, for a day, under Paste on the keyboard. Pin one to keep it. They "
+                + "stay on this phone, and passwords from a password manager are left out."));
+        TextView forgetClips = button("Forget everything I copied", false);
+        forgetClips.setOnClickListener(v -> {
+            Clips.clear(this);
+            Toast.makeText(this, "Forgotten", Toast.LENGTH_SHORT).show();
+        });
+        clip.addView(forgetClips);
+
         // dictionary
         LinearLayout dict = card(col, "Dictionary");
         dict.addView(caption("Names and jargon it should always spell right, comma separated. "
-                + "From any app: select a word, then tap + on the keyboard."));
+                + "From any app: select a word, then tap Learn word on the keyboard."));
         vocab = input(sp.getString(Prefs.VOCAB, Prefs.DEF_VOCAB), "Acme Ltd, Jane Smith", true);
         dict.addView(vocab);
 
@@ -142,20 +242,30 @@ public class MainActivity extends Activity {
 
         // phrases
         LinearLayout phr = card(col, "Phrases");
-        phr.addView(caption("One per line: what you say = what it types. For shortcuts like your "
-                + "email, and fixes you want applied every time."));
+        phr.addView(caption("One per line: what you say = what it types. For small things in the middle of a sentence, like "
+                + "your email, and fixes you want applied every time."));
         snippets = input(sp.getString(Prefs.SNIPPETS, Prefs.DEF_SNIPPETS), "my email = you@example.com", true);
         snippets.setMinLines(3);
         phr.addView(snippets);
 
         // keys guide
         LinearLayout guide = card(col, "The keys");
-        guide.addView(guideRow(R.drawable.ic_mic, "Talk", "Tap to start, tap to stop."));
-        guide.addView(guideRow(R.drawable.ic_spark, "Edit", "Select text, tap it, say how to change it. "
-                + "Nothing selected: say what you want written."));
-        guide.addView(guideRow(R.drawable.ic_add, "Learn", "Adds the selected word to your dictionary."));
-        guide.addView(guideRow(R.drawable.ic_keyboard, "Keyboard", "Back to your normal keyboard. "
-                + "Cancels while recording."));
+        guide.addView(guideRow(R.drawable.ic_mic, "Talk", "Tap to start, tap to stop. Or hold it down, "
+                + "talk, and let go."));
+        guide.addView(caption("The purple button changes its word to match what you are doing:"));
+        guide.addView(guideRow(R.drawable.ic_spark, "Write", "Say it roughly, like \"tell Sam I'm running ten "
+                + "minutes late\", and it writes a proper message. Already talking? Tap Write and it uses what you said."));
+        guide.addView(guideRow(R.drawable.ic_edit, "Edit", "Shows when text is selected. Say how to change it, "
+                + "like \"make it shorter\"."));
+        guide.addView(guideRow(R.drawable.ic_reply, "Reply", "Shows when you have just copied a message. Say what "
+                + "to tell them, like \"yes, but Friday\", and it writes the reply."));
+        guide.addView(guideRow(R.drawable.ic_keyboard, "Keyboard", "Back to your normal keyboard. If you are "
+                + "talking, it finishes, types your words, then goes back. Hold to pick any keyboard."));
+        guide.addView(guideRow(R.drawable.ic_back, "Backspace", "Hold to delete faster, a word at a time."));
+        guide.addView(caption("ABC opens the full keyboard: tap or swipe the letters, and hold one for the sign above it. Hold the full stop and slide for ! , or ?. Hold "
+                + "the space bar, then slide, to move the cursor. After you dictate, the buttons above the mic undo it, write it up, change it "
+                + "by voice or put back your exact words. Say \"scratch that\" to undo. Hold the comma to talk. The clipboard button opens your saved "
+                + "messages and the last things you copied."));
 
         // history
         LinearLayout hist = card(col, "Recent dictations");
@@ -202,6 +312,9 @@ public class MainActivity extends Activity {
         lang = input(sp.getString(Prefs.LANG, "en"), "en", false);
         adv.addView(lang);
         adv.addView(caption("Settings save automatically. Audio and text go to Groq for processing."));
+        adv.addView(caption("Version " + version()));
+        adv.addView(caption("Word lists made from the Android keyboard (Apache 2.0), FrequencyWords and Wikipedia (CC BY-SA), "
+                + "MASSIVE by Amazon (CC BY 4.0) and Common Voice (CC0)."));
 
         String crash = sp.getString(Crash.LAST, "");
         if (!crash.isEmpty()) {
@@ -220,6 +333,59 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    private LinearLayout savedList;
+
+    private void showSaved() {
+        savedList.removeAllViews();
+        for (final Saved s : Saved.all(this)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(0, dp(10), 0, dp(10));
+            row.addView(text(s.name, 15, ACCENT, true));
+            TextView t = text(s.text, 14, INK, false);
+            t.setMaxLines(3);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(t);
+            row.setOnClickListener(v -> editSaved(s));
+            savedList.addView(row);
+            savedList.addView(divider());
+        }
+        if (savedList.getChildCount() > 0) savedList.addView(caption("Tap one to change or delete it."));
+    }
+
+    private void editSaved(final Saved old) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        final EditText name = input(old == null ? "" : old.name, "Short name, like pickup info", false);
+        final EditText body = input(old == null ? "" : old.text, "The whole message", true);
+        body.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        body.setMinLines(5);
+        body.setMaxLines(12);
+        box.addView(name);
+        box.addView(body);
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+                .setTitle(old == null ? "New message" : "Change message").setView(box)
+                .setCancelable(false) // a tap outside must not throw a long message away
+                .setNegativeButton("Cancel", null).setPositiveButton("Save", null);
+        if (old != null) b.setNeutralButton("Delete", (d, w) -> { Saved.remove(this, old.name); showSaved(); });
+        final android.app.AlertDialog d = b.show();
+        d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            Saved now = new Saved(name.getText().toString(), body.getText().toString());
+            if (Saved.key(now.name).length() < 2) { name.setError("Give it a name of at least two letters"); return; }
+            if (now.text.isEmpty()) { body.setError("Write the message here"); return; }
+            for (Saved s : Saved.all(this)) if (Saved.key(s.name).equals(Saved.key(now.name))
+                    && (old == null || !Saved.key(old.name).equals(Saved.key(now.name)))) {
+                name.setError("You already have one with this name");
+                return;
+            }
+            Saved.put(this, old == null ? null : old.name, now);
+            showSaved();
+            d.dismiss();
+        });
+    }
+
     private View setupCard(SharedPreferences sp) {
         LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
@@ -235,8 +401,11 @@ public class MainActivity extends Activity {
         pillKey = pill();
         c.addView(setupRow("Groq key", pillKey, v -> startActivity(new Intent(Intent.ACTION_VIEW,
                 Uri.parse("https://console.groq.com/keys")))));
-        c.addView(caption("Free at console.groq.com. Sign in, tap Create API Key, copy it, paste below."));
-        key = input(sp.getString(Prefs.KEY, ""), Prefs.BUILT_IN_KEY.isEmpty() ? "gsk_..." : "Team key built in, leave blank", false);
+        boolean shared = !Prefs.BUILT_IN_KEY.isEmpty();
+        c.addView(caption(shared ? "The team's key is built in, so leave this blank. To get your own daily limit, "
+                + "make a free key at console.groq.com and paste it here."
+                : "Free at console.groq.com. Sign in, tap Create API Key, copy it, paste below."));
+        key = input(sp.getString(Prefs.KEY, ""), shared ? "Built in, leave blank" : "gsk_...", false);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setTypeface(Typeface.MONOSPACE);
         c.addView(key);
@@ -276,12 +445,25 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (!built) return;
+        loadWords();
+        refreshSteps();
+        checkForUpdate();
+    }
+
+    private String version() {
+        String name = "";
+        try {
+            name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        return name + ("team".equals(Prefs.EDITION) ? ", team" : "own".equals(Prefs.EDITION) ? ", yours" : "");
+    }
+
+    private void loadWords() {
         vocabLoaded = Prefs.sp(this).getString(Prefs.VOCAB, Prefs.DEF_VOCAB);
         vocab.setText(vocabLoaded);
         learnedLoaded = Prefs.sp(this).getString(Learner.LEARNED, "");
         learned.setText(learnedLoaded);
-        refreshSteps();
-        checkForUpdate();
     }
 
     private void checkForUpdate() {
@@ -301,28 +483,22 @@ public class MainActivity extends Activity {
     private void doUpdate() {
         final Updater.Info info = pendingUpdate;
         if (info == null) return;
-        if (Updater.needsInstallPermission(this)) {
+        try {
+            Updater.open(this, info);
             updateNote.setTextColor(MUTED);
-            updateNote.setText("Turn on 'Allow from this source' for GIOTATE, then come back and tap Update again.");
-            Updater.openInstallPermission(this);
-            return;
+            updateNote.setText("Your browser downloads it. Open the file, then tap Update. Your settings stay.");
+        } catch (Throwable t) {
+            updateNote.setTextColor(WARN);
+            updateNote.setText("Could not open the browser. Get the update from " + Updater.PAGE);
         }
-        updateBtn.setText("Downloading...");
-        Updater.install(this, info, (ok, err) -> runOnUiThread(() -> {
-            if (err != null) {
-                updateNote.setTextColor(WARN);
-                updateNote.setText(err);
-                updateBtn.setText("Try again");
-            } else {
-                updateBtn.setText("Tap Install on the next screen");
-            }
-        }));
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) refreshSteps();
+        if (!built) return;
+        // the keyboard picker opens on top without closing this screen, so save before it does
+        if (hasFocus) refreshSteps(); else save();
     }
 
     @Override
@@ -338,26 +514,26 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (built) {
-            SharedPreferences.Editor e = Prefs.sp(this).edit()
-                    .putString(Prefs.KEY, key.getText().toString().trim())
-                    .putBoolean(Prefs.POLISH, polish.isChecked())
-                    .putBoolean(Prefs.AUTO_LISTEN, autoListen.isChecked())
-                    .putBoolean(Prefs.AUTO_RETURN, autoReturn.isChecked())
-                    .putString(Prefs.SNIPPETS, snippets.getText().toString().trim())
-                    .putString(Prefs.STYLE, style.getText().toString().trim())
-                    .putString(Prefs.STT_MODEL, stt.getText().toString().trim())
-                    .putString(Prefs.LLM_MODEL, llm.getText().toString().trim())
-                    .putString(Prefs.LANG, lang.getText().toString().trim());
-            // only save these if edited here, so things the keyboard learned while this
-            // screen was open are not overwritten
-            String v = vocab.getText().toString().trim();
-            if (!v.equals(vocabLoaded.trim())) e.putString(Prefs.VOCAB, v);
-            String l = learned.getText().toString().trim();
-            if (!l.equals(learnedLoaded.trim())) e.putString(Learner.LEARNED, l);
-            e.apply();
-        }
+        if (built) save();
         super.onPause();
+    }
+
+    /** Text boxes. The switches save themselves the moment they are tapped. */
+    private void save() {
+        SharedPreferences.Editor e = Prefs.sp(this).edit()
+                .putString(Prefs.KEY, key.getText().toString().trim())
+                .putString(Prefs.SNIPPETS, snippets.getText().toString().trim())
+                .putString(Prefs.STYLE, style.getText().toString().trim())
+                .putString(Prefs.STT_MODEL, stt.getText().toString().trim())
+                .putString(Prefs.LLM_MODEL, llm.getText().toString().trim())
+                .putString(Prefs.LANG, lang.getText().toString().trim());
+        // only save these if edited here, so things the keyboard learned while this
+        // screen was open are not overwritten
+        String v = vocab.getText().toString().trim();
+        if (!v.equals(vocabLoaded.trim())) { e.putString(Prefs.VOCAB, v); vocabLoaded = v; }
+        String l = learned.getText().toString().trim();
+        if (!l.equals(learnedLoaded.trim())) { e.putString(Learner.LEARNED, l); learnedLoaded = l; }
+        e.apply();
     }
 
     private boolean micOk() {
@@ -380,7 +556,7 @@ public class MainActivity extends Activity {
         try {
             mark(pillMic, micOk(), "Allow");
             mark(pillKb, keyboardOn(), "Turn on");
-            mark(pillKey, !key.getText().toString().trim().isEmpty(), "Get key");
+            mark(pillKey, !key.getText().toString().trim().isEmpty() || !Prefs.BUILT_IN_KEY.isEmpty(), "Get key");
         } catch (Throwable ignored) {
             // status pills are cosmetic, never crash over them
         }
@@ -478,13 +654,14 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private Switch toggle(String label, boolean on) {
+    private Switch toggle(String label, String pref, boolean on) {
         Switch s = new Switch(this);
         s.setText(label);
         s.setTextSize(15);
         s.setTextColor(INK);
         s.setChecked(on);
         s.setPadding(0, dp(10), 0, dp(10));
+        s.setOnCheckedChangeListener((b, now) -> Prefs.sp(this).edit().putBoolean(pref, now).apply());
         return s;
     }
 

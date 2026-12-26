@@ -26,6 +26,11 @@ final class Learner {
                 .putLong(LAST_TIME, System.currentTimeMillis()).apply();
     }
 
+    /** Undone or rewritten text must not be mistaken for a correction. */
+    static void forget(Context c) {
+        Prefs.sp(c).edit().remove(LAST_TEXT).apply();
+    }
+
     static void countWords(Context c, int n) {
         SharedPreferences sp = Prefs.sp(c);
         sp.edit().putLong(WORDS, sp.getLong(WORDS, 0) + n).apply();
@@ -100,7 +105,7 @@ final class Learner {
         for (String[] p : pairs(c)) {
             if (!norm(p[0]).equals(norm(p[1]))) continue;
             try {
-                text = Pattern.compile("(?i)(?<!\\w)" + Pattern.quote(p[0]) + "(?!\\w)")
+                text = Pattern.compile("(?iu)(?<![\\p{L}\\p{N}_])" + Pattern.quote(p[0]) + "(?![\\p{L}\\p{N}_])")
                         .matcher(text).replaceAll(Matcher.quoteReplacement(p[1]));
             } catch (Exception ignored) {
             }

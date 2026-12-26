@@ -1,0 +1,490 @@
+package com.gio.dictate;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Turns key taps and swipes into text: spaces, corrections, suggestions and taking them back.
+ * What is in the text box is always read back from the box, so it also works on dictated words.
+ */
+final class Typist {
+    private static final String FILE = "typing.txt";
+    private static final String ENDS = ".,!?:;)\u2026\u0387"; // these belong right after a word
+
+    /** Shared by every opening of the keyboard. Null until the word lists have been read. */
+    static volatile Brain brain;
+    private static boolean loading;
+
+    private final DictateIME ime;
+    private final LetterPanel panel;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable look = this::look;
+
+    private String tapped = ""; // the word as typed since the last space, to match it to where fingers landed
+    private final float[] spots = new float[80];
+    private int spotCount; // -1 when the word was not typed here
+    private boolean ownSpace; // the space before the cursor was put there by us
+    private long spaceAt;
+    private String before = "", fixedFrom = "", fixedTo = ""; // the last correction, so backspace can take it back
+    private String swiped = ""; // the last swipe, with its space, while it can still be swapped
+    private String swipedWord = "";
+    private List<String> others = new ArrayList<>();
+
+    Typist(DictateIME ime, LetterPanel panel) { this.ime = ime; this.panel = panel; }
+
+    // ---------- word lists ----------
+    /** Reads the word lists in the background. ready runs on the main thread, also when they were there already. */
+    static void load(Context c, Runnable ready) {
+        final Context app = c.getApplicationContext();
+        final Handler ui = new Handler(Looper.getMainLooper());
+        final boolean el = Prefs.greek(app);
+        final Brain now = brain;
+        if (now != null && (!el || now.hasGreek())) { ui.post(ready); return; }
+        synchronized (Typist.class) {
+            if (loading) return;
+            loading = true;
+        }
+        new Thread(() -> {
+            try {
+                final Words greek = el ? words(app, "el") : null;
+                if (now != null) {
+                    ui.post(() -> { now.addGreek(greek); ready.run(); });
+                    return;
+                }
+                final Brain b = new Brain(words(app, "en"), greek);
+                File f = new File(app.getFilesDir(), FILE);
+                if (f.exists()) {
+                    b.mine.load(Words.read(new FileInputStream(f)));
+                    b.leanX = Prefs.sp(app).getFloat("lean_x", 0);
+                    b.leanY = Prefs.sp(app).getFloat("lean_y", 0);
+                }
+                else { // the first time, start from what has been dictated
+                    org.json.JSONArray h = new org.json.JSONArray(Prefs.sp(app).getString(Prefs.HISTORY, "[]"));
+                    for (int i = h.length() - 1; i >= 0; i--) b.read(h.getString(i));
+                }
+                ui.post(() -> { brain = b; ready.run(); });
+            } catch (Throwable t) {
+                Prefs.sp(app).edit().putString(Crash.LAST, Crash.trace(t)).apply(); // typing still works without help
+            } finally {
+                synchronized (Typist.class) { loading = false; }
+            }
+        }).start();
+    }
+
+    private static Words words(Context c, String lang) throws java.io.IOException {
+        Words w = new Words(Words.read(c.getAssets().open(lang + ".words")));
+        w.addPairs(Words.read(c.getAssets().open(lang + ".pairs")));
+        return w;
+    }
+
+    private static final Object SAVING = new Object();
+
+    static void save(Context c, java.util.concurrent.Executor pool) {
+        final Brain b = brain;
+        if (b == null || !b.mine.changed) return;
+        Prefs.sp(c).edit().putFloat("lean_x", b.leanX).putFloat("lean_y", b.leanY).apply();
+        final byte[] data = b.mine.save().getBytes(StandardCharsets.UTF_8);
+        final File to = new File(c.getFilesDir(), FILE), part = new File(c.getFilesDir(), FILE + ".new");
+        pool.execute(() -> {
+            synchronized (SAVING) {
+                try (FileOutputStream o = new FileOutputStream(part)) {
+                    o.write(data);
+                } catch (java.io.IOException e) {
+                    return;
+                }
+                part.renameTo(to); // never leaves half a file behind
+            }
+        });
+    }
+
+    static void forgetAll(Context c) {
+        Brain b = brain;
+        if (b != null) b.mine.clear();
+        try (FileOutputStream o = new FileOutputStream(new File(c.getFilesDir(), FILE))) {
+            o.flush(); // an empty file, so the dictation history is not read in again
+        } catch (java.io.IOException ignored) {
+        }
+    }
+
+    // ---------- the text box ----------
+    private static String str(CharSequence s) { return s == null ? "" : s.toString(); }
+    private InputConnection ic() { return ime.getCurrentInputConnection(); }
+    private String behind(int n) { InputConnection ic = ic(); return ic == null ? "" : str(ic.getTextBeforeCursor(n, 0)); }
+    private String ahead(int n) { InputConnection ic = ic(); return ic == null ? "" : str(ic.getTextAfterCursor(n, 0)); }
+
+    private static String head(String s) {
+        int i = s.length();
+        while (i > 0 && Brain.inWord(s.charAt(i - 1))) i--;
+        return s.substring(i);
+    }
+
+    private static String tail(String s) {
+        int i = 0;
+        while (i < s.length() && Brain.inWord(s.charAt(i))) i++;
+        return s.substring(0, i);
+    }
+
+    /** Boxes with ordinary writing in them: not passwords, addresses, numbers or code. */
+    boolean smart() {
+        EditorInfo ei = ime.getCurrentInputEditorInfo();
+        if (ei == null || ime.isPrivateField()) return false;
+        int cls = ei.inputType & InputType.TYPE_MASK_CLASS, var = ei.inputType & InputType.TYPE_MASK_VARIATION;
+        return cls == InputType.TYPE_CLASS_TEXT && (ei.inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) == 0
+                && var != InputType.TYPE_TEXT_VARIATION_URI && var != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                && var != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS;
+    }
+
+    void begin() {
+        startWord();
+        ownSpace = markLast = false;
+        spaceAt = 0;
+        fixedTo = swiped = kept = "";
+        Brain b = brain;
+        if (b != null) b.mine.give(Prefs.sp(ime).getString(Prefs.VOCAB, Prefs.DEF_VOCAB));
+    }
+
+    private String kept = ""; // put back by hand, so not to be corrected again right away
+
+    private void startWord() { tapped = ""; spotCount = 0; }
+
+    private boolean markLast; // a ? or ! or , was the last key
+
+    /** "you?" and then a letter: the space was forgotten. Not in "a.com/?q" and the like, and never after a full stop. */
+    private boolean gapAfterMark() { return markLast && !marks().isEmpty() && !Brain.inWord((ahead(1) + " ").charAt(0)); }
+
+    /** The next letter starts a sentence, though there is no space yet. */
+    boolean newSentence() { return gapAfterMark() && !marks().endsWith(","); }
+
+    /** The ?, ! or , at the end of an ordinary word, or nothing. */
+    private String marks() {
+        if (!smart()) return "";
+        String b = behind(60);
+        int end = b.length(), i = end;
+        while (i > 0 && "?!,;".indexOf(b.charAt(i - 1)) >= 0) i--;
+        if (i == end || i == 0 || !Character.isLetter(b.charAt(i - 1))) return "";
+        boolean greek = Character.UnicodeBlock.of(b.charAt(i - 1)) == Character.UnicodeBlock.GREEK;
+        if (!greek && b.indexOf(';', i) >= 0) return ""; // a question mark in Greek only
+        int from = i;
+        while (from > 0 && Brain.inWord(b.charAt(from - 1))) from--;
+        return from == 0 || Character.isWhitespace(b.charAt(from - 1)) || "(\"\u201C".indexOf(b.charAt(from - 1)) >= 0 ? b.substring(i) : "";
+    }
+
+    private void moveOn() { fixedTo = swiped = ""; }
+
+    // ---------- keys ----------
+    /** x, y: where the finger landed, in key widths. */
+    void letter(String ch, float x, float y) {
+        InputConnection ic = ic();
+        if (ic == null) return;
+        ic.commitText(gapAfterMark() ? " " + ch : ch, 1);
+        markLast = false;
+        moveOn();
+        ownSpace = false;
+        spaceAt = 0;
+        if (spotCount >= 0 && Words.plain(ch.charAt(0)) != 0) {
+            if (spotCount < 39) { spots[spotCount * 2] = x; spots[spotCount * 2 + 1] = y; spotCount++; } else spotCount = -1;
+        }
+        tapped += ch;
+        letterAt = System.currentTimeMillis();
+        refresh();
+    }
+
+    /** Anything that is not a letter or a space. */
+    void symbol(String ch) {
+        InputConnection ic = ic();
+        if (ic == null) return;
+        spaceAt = 0;
+        markLast = false;
+        if (ch.equals("'")) { letter(ch, 0, 0); return; }
+        markLast = "?!,;".contains(ch);
+        if (!smart() || ch.length() > 1 || ENDS.indexOf(ch.charAt(0)) < 0) {
+            ic.commitText(ch, 1);
+            moveOn();
+            ownSpace = false;
+            startWord();
+            refresh();
+            return;
+        }
+        ic.beginBatchEdit();
+        boolean ours = ownSpace && behind(1).equals(" ");
+        if (ours) ic.deleteSurroundingText(1, 0); else finishWord(ch);
+        String next = ahead(1);
+        boolean gap = ours && (next.isEmpty() || !Character.isWhitespace(next.charAt(0)));
+        ic.commitText(gap ? ch + " " : ch, 1);
+        ic.endBatchEdit();
+        ownSpace = gap;
+        if (ours) moveOn();
+        startWord();
+        refresh();
+    }
+
+    void space() {
+        InputConnection ic = ic();
+        if (ic == null) return;
+        long now = System.currentTimeMillis();
+        if (!smart()) { // two quick spaces still make a full stop, except in a password
+            String b = behind(2);
+            if (now - spaceAt < 500 && !ime.isPrivateField() && fullStop(ic, b)) return;
+            ic.commitText(" ", 1);
+            spaceAt = now;
+            startWord();
+            return;
+        }
+        String b = behind(2);
+        if (now - spaceAt < 500 && fullStop(ic, b)) { refresh(); return; }
+        if (ownSpace && b.endsWith(" ")) { // there is a space already, and the next one makes a full stop
+            ownSpace = false;
+            spaceAt = now;
+            moveOn();
+            refresh();
+            return;
+        }
+        ic.beginBatchEdit();
+        finishWord(" ");
+        ic.commitText(" ", 1);
+        ic.endBatchEdit();
+        ownSpace = false;
+        spaceAt = now;
+        startWord();
+        refresh();
+    }
+
+    private boolean fullStop(InputConnection ic, String b) {
+        if (b.length() < 2 || b.charAt(1) != ' ' || !Character.isLetterOrDigit(b.charAt(0))) return false;
+        ic.beginBatchEdit();
+        ic.deleteSurroundingText(1, 0);
+        ic.commitText(". ", 1);
+        ic.endBatchEdit();
+        spaceAt = 0;
+        ownSpace = false;
+        moveOn();
+        startWord();
+        return true;
+    }
+
+    void enter() {
+        InputConnection ic = ic();
+        if (ic != null && smart()) finishWord("");
+        ime.enter();
+        begin();
+        refresh();
+    }
+
+    /** The word is done: put right what was mistyped, and learn it. end is what comes right after it. */
+    private void finishWord(String end) {
+        moveOn();
+        Brain br = brain;
+        InputConnection ic = ic();
+        if (br == null || ic == null || !str(ic.getSelectedText(0)).isEmpty()) return;
+        String all = behind(90), word = head(all);
+        if (late(all, word)) { // the app is a letter or two behind: go by what was tapped
+            all = all.substring(0, all.length() - word.length()) + tapped;
+            word = tapped;
+        }
+        if (word.isEmpty() || !tail(ahead(1)).isEmpty()) return;
+        String rest = all.substring(0, all.length() - word.length());
+        // part of an address, a handle or a file name
+        if (!rest.isEmpty() && "@/\\#_.".indexOf(rest.charAt(rest.length() - 1)) >= 0) return;
+        String[] ctx = Brain.before(rest);
+        String now = word;
+        if (Prefs.sp(ime).getBoolean(Prefs.AUTO_FIX, true) && word.equals(tapped)
+                && !Saved.hasWord(ime, word)) { // the name of a saved message is never a typing mistake
+            Brain.Answer a = br.look(word, touches(), panel.keys(), ctx, false);
+            if (a.fix != null && !word.equals(kept)) now = a.fix;
+            br.landed(now, touches(), panel.keys());
+        }
+        if (now.equals(word) && word.equals(tapped)) now = Brain.sigma(word);
+        if (!now.equals(word)) {
+            ic.deleteSurroundingText(word.length(), 0);
+            ic.commitText(now, 1);
+            if (!now.equals(Brain.sigma(word))) {
+                before = rest;
+                fixedFrom = Brain.sigma(word);
+                fixedTo = now + end;
+            }
+        }
+        if (ime.mayRemember() && word.equals(tapped)) for (String w : now.split(" ")) br.learn(ctx, w, 1);
+    }
+
+    private long letterAt;
+
+    /** Some apps answer with the text as it was a moment ago when someone types fast. */
+    private boolean late(String all, String word) {
+        int missing = tapped.length() - word.length();
+        return missing > 0 && missing <= 3 && spotCount > 0 && System.currentTimeMillis() - letterAt < 400 && tapped.startsWith(word);
+    }
+
+    private float[] touches() {
+        return spotCount <= 0 ? null : java.util.Arrays.copyOf(spots, spotCount * 2);
+    }
+
+    /** Takes back a correction or a whole swiped word. False when an ordinary backspace is wanted. */
+    boolean backspace() {
+        markLast = false;
+        ownSpace = false;
+        spaceAt = 0;
+        InputConnection ic = ic();
+        boolean done = false;
+        if (ic != null && !fixedTo.isEmpty() && behind(fixedTo.length()).equals(fixedTo)) {
+            swap(ic, fixedTo.length(), 0, fixedFrom);
+            tapped = kept = fixedFrom;
+            spotCount = -1;
+            if (brain != null && ime.mayRemember()) {
+                brain.learn(Brain.before(before), fixedFrom, Mine.REAL); // they meant it
+                brain.mine.unlearn(fixedTo.trim());
+            }
+            done = true;
+        } else if (ic != null && !swiped.isEmpty() && behind(swiped.length()).equals(swiped)) {
+            ic.deleteSurroundingText(swiped.length(), 0);
+            if (brain != null) brain.mine.unlearn(swipedWord);
+            startWord();
+            done = true;
+        }
+        moveOn();
+        if (!done) {
+            // keep the finger spots in step with the letters that are left
+            if (!tapped.isEmpty()) {
+                if (spotCount > 0 && Words.plain(tapped.charAt(tapped.length() - 1)) != 0) spotCount--;
+                tapped = tapped.substring(0, tapped.length() - 1);
+            }
+        }
+        refresh();
+        return done;
+    }
+
+    private static void swap(InputConnection ic, int back, int on, String with) {
+        ic.beginBatchEdit();
+        ic.deleteSurroundingText(back, on);
+        ic.commitText(with, 1);
+        ic.endBatchEdit();
+    }
+
+    /** capital: 0 as it comes, 1 first letter, 2 all of it. */
+    void swipe(float[] path, int points, boolean greek, int capital) {
+        Brain br = brain;
+        InputConnection ic = ic();
+        if (br == null || ic == null) return;
+        ic.beginBatchEdit();
+        if (!head(behind(60)).isEmpty() && !ownSpace) finishWord("");
+        String all = behind(90);
+        boolean gap = !all.isEmpty() && !Character.isWhitespace(all.charAt(all.length() - 1)) && "([{\"\u201C'@#/-".indexOf(all.charAt(all.length() - 1)) < 0;
+        List<String> words = br.swipe(path, points, panel.keys(), Brain.before(gap ? all + " " : all), greek, capital == 1);
+        if (capital == 2) for (int i = 0; i < words.size(); i++) words.set(i, words.get(i).toUpperCase(Locale.ROOT));
+        moveOn();
+        startWord();
+        if (!words.isEmpty()) {
+            String next = ahead(1);
+            boolean room = next.isEmpty() || Brain.inWord(next.charAt(0));
+            swipedWord = words.get(0);
+            swiped = swipedWord + (room ? " " : "");
+            ic.commitText((gap ? " " : "") + swiped, 1);
+            others = words;
+            ownSpace = room;
+            spaceAt = 0;
+            if (ime.mayRemember()) br.learn(Brain.before(gap ? all + " " : all), swipedWord, 1);
+        }
+        ic.endBatchEdit();
+        refresh();
+    }
+
+    /** A suggestion was tapped. */
+    void pick(String word) {
+        InputConnection ic = ic();
+        if (ic == null || word.isEmpty()) return;
+        Brain br = brain;
+        String all = behind(90), on = ahead(40);
+        int back, over = 0;
+        boolean asTyped = false;
+        if (!swiped.isEmpty() && all.endsWith(swiped)) {
+            back = swiped.length();
+            if (br != null) br.mine.unlearn(swipedWord);
+        } else {
+            String h = head(all), t = tail(on);
+            back = h.length();
+            over = t.length();
+            asTyped = word.equals(Brain.sigma(h)) && !h.isEmpty();
+        }
+        String rest = all.substring(0, all.length() - back), then = on.substring(over);
+        boolean gap = then.isEmpty() || !Character.isWhitespace(then.charAt(0)) && ENDS.indexOf(then.charAt(0)) < 0;
+        swap(ic, back, over, gap ? word + " " : word);
+        moveOn();
+        ownSpace = gap;
+        spaceAt = 0;
+        startWord();
+        if (br != null && ime.mayRemember()) for (String w : word.split(" ")) br.learn(Brain.before(rest), w, asTyped ? Mine.REAL : 1);
+        refresh();
+    }
+
+    /** The name of a saved message was typed, and the message tapped: it takes the place of its name. */
+    void drop(Saved.Typed t) {
+        Saved.Typed now = Saved.typed(ime, behind(90));
+        if (now == null || !now.saved.text.equals(t.saved.text)) { refresh(); return; }
+        moveOn();
+        ownSpace = false;
+        spaceAt = 0;
+        startWord();
+        ime.insertWhole(now.saved.text, now.length);
+        refresh();
+    }
+
+    void forget(String word) {
+        if (brain == null) return;
+        brain.mine.forget(word);
+        panel.note("Won't suggest \u201C" + word + "\u201D again");
+    }
+
+    // ---------- the suggestion bar ----------
+    void refresh() {
+        ui.removeCallbacks(look);
+        ui.post(look);
+    }
+
+    private void look() {
+        if (!panel.isShown() && panel.getVisibility() != android.view.View.VISIBLE) return;
+        words();
+        panel.offer(ic() == null || !smart() || !tail(ahead(1)).isEmpty() ? null : Saved.typed(ime, behind(90)));
+    }
+
+    private void words() {
+        Brain br = brain;
+        InputConnection ic = ic();
+        if (br == null || ic == null || !smart()) { panel.suggest(null, null, null, false); return; }
+        String all = behind(90), h = head(all), t = tail(ahead(40));
+        if (late(all, h)) { all = all.substring(0, all.length() - h.length()) + tapped; h = tapped; }
+        if (!h.equals(tapped)) { tapped = h; spotCount = h.isEmpty() ? 0 : -1; } // the cursor was moved
+        if (!swiped.isEmpty() && all.endsWith(swiped)) { // other readings of the last swipe
+            panel.suggest(get(others, 1), get(others, 0), get(others, 2), false);
+            return;
+        }
+        String word = h + t, rest = all.substring(0, all.length() - h.length());
+        if (word.isEmpty()) {
+            Brain.Answer n = br.next(Brain.before(all), panel.greek() && br.hasGreek(), panel.capitals());
+            panel.suggest(get(n.words, 1), get(n.words, 0), get(n.words, 2), false);
+            return;
+        }
+        Brain.Answer a = br.look(word, t.isEmpty() ? touches() : null, panel.keys(), Brain.before(rest), !t.isEmpty());
+        List<String> w = a.words;
+        String typed = Brain.sigma(word);
+        boolean fixing = a.fix != null && Prefs.sp(ime).getBoolean(Prefs.AUTO_FIX, true) && spotCount >= 0 && !word.equals(kept)
+                && !Saved.hasWord(ime, word);
+        // what was typed is always on offer, so a correction can be refused before it happens
+        w.remove(typed);
+        if (a.known) w.add(w.isEmpty() || typed.length() > 1 ? 0 : 1, typed);
+        if (a.known) panel.suggest(get(w, 1), get(w, 0), get(w, 2), false);
+        else panel.suggest(typed, get(w, 0), get(w, 1), fixing);
+    }
+
+    private static String get(List<String> l, int i) { return i < l.size() ? l.get(i) : null; }
+}

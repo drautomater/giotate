@@ -21,10 +21,10 @@ public class MicPermissionActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (res.length == 0 || res[0] != PackageManager.PERMISSION_GRANTED)
-            Toast.makeText(this, "Mic blocked. Settings, Apps, GIOTATE, Permissions, Microphone, Allow",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Mic blocked. Settings, Apps, " + getString(R.string.app_name)
+                    + ", Permissions, Microphone, Allow", Toast.LENGTH_LONG).show();
         else
-            Toast.makeText(this, "Mic allowed. Tap the mic again", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Mic allowed. Tap Talk again", Toast.LENGTH_SHORT).show();
         finish();
     }
 }

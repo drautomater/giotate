@@ -1,26 +1,21 @@
 package com.gio.dictate;
 
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentSender;
-import android.content.pm.PackageInstaller;
 import android.net.Uri;
-import android.os.Build;
 
 import org.json.JSONObject;
 
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-/** Checks a small version file and installs newer builds. Android still asks for one tap. */
+/** Checks a small version file and points the user to newer builds. */
 final class Updater {
     /** Change these two lines if you fork the project. */
     static final String OWNER = "drautomater", REPO = "giotate";
     static final String VERSION_URL = "https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/main/version.json";
+    static final String PAGE = "https://github.com/" + OWNER + "/" + REPO + "/releases/latest";
     static final String APK_URL = "https://github.com/" + OWNER + "/" + REPO + "/releases/latest/download/GIOTATE.apk";
 
     static final class Info {
@@ -32,9 +27,12 @@ final class Updater {
         void run(Info info, String error);
     }
 
+    private static int installed;
+
     static int installedCode(Context c) {
+        if (installed > 0) return installed; // an update always starts a new process
         try {
-            return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode;
+            return installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode;
         } catch (Exception e) {
             return 0;
         }
@@ -54,6 +52,7 @@ final class Updater {
                 i.code = j.getInt("code");
                 i.name = j.optString("name", "");
                 i.apk = APK_URL;
+                Prefs.sp(app).edit().putInt("upd_code", i.code).apply();
                 done.run(i.code > installedCode(app) ? i : null, null);
             } catch (Exception e) {
                 done.run(null, null); // offline or no file yet: stay quiet
@@ -61,54 +60,24 @@ final class Updater {
         }).start();
     }
 
-    /** True if Android must first be told to allow installs from GIOTATE. */
-    static boolean needsInstallPermission(Context c) {
-        if (Build.VERSION.SDK_INT < 26) return false;
-        try {
-            Object ok = android.content.pm.PackageManager.class.getMethod("canRequestPackageInstalls")
-                    .invoke(c.getPackageManager());
-            return Boolean.FALSE.equals(ok);
-        } catch (Throwable t) {
-            return false;
-        }
+    /** From the keyboard, once a day at most, so nobody has to open the app to hear about an update. */
+    static void daily(Context c, Runnable found) {
+        long now = System.currentTimeMillis(), last = Prefs.sp(c).getLong("upd_checked", 0);
+        if (now > last && now - last < 20 * 3600000L) return;
+        Prefs.sp(c).edit().putLong("upd_checked", now).apply();
+        check(c, (info, error) -> { if (info != null) found.run(); });
     }
 
-    static void openInstallPermission(Context c) {
-        c.startActivity(new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES",
-                Uri.parse("package:" + c.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    /** True when the last check found something newer than what is installed. */
+    static boolean waiting(Context c) {
+        return Prefs.sp(c).getInt("upd_code", 0) > installedCode(c);
     }
 
-    /** Downloads and hands the APK to Android's installer. Runs on a background thread. */
-    static void install(Context c, Info info, Done done) {
-        final Context app = c.getApplicationContext();
-        new Thread(() -> {
-            try {
-                HttpURLConnection h = (HttpURLConnection) new URL(info.apk).openConnection();
-                h.setConnectTimeout(10000);
-                h.setReadTimeout(30000);
-                if (h.getResponseCode() != 200) throw new Exception("Download failed (" + h.getResponseCode() + ")");
-                PackageInstaller pi = app.getPackageManager().getPackageInstaller();
-                PackageInstaller.SessionParams p =
-                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-                int id = pi.createSession(p);
-                try (PackageInstaller.Session s = pi.openSession(id)) {
-                    try (InputStream in = h.getInputStream(); OutputStream out = s.openWrite("giotate", 0, -1)) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                        s.fsync(out);
-                    }
-                    Intent cb = new Intent(app, InstallReceiver.class).setPackage(app.getPackageName());
-                    int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                            | (Build.VERSION.SDK_INT >= 31 ? 0x02000000 : 0);
-                    IntentSender sender = PendingIntent.getBroadcast(app, id, cb, flags).getIntentSender();
-                    s.commit(sender);
-                }
-                done.run(info, null);
-            } catch (Exception e) {
-                done.run(null, e.getMessage() == null ? "Update failed" : e.getMessage());
-            }
-        }).start();
+    /** Opens the new version in the browser. Android's own installer does the rest, so GIOTATE
+     *  never downloads or installs apps itself. */
+    static void open(Context c, Info info) {
+        c.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PAGE))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private static String readAll(InputStream in) throws Exception {
@@ -118,18 +87,6 @@ final class Updater {
         while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
         in.close();
         return new String(o.toByteArray(), "UTF-8");
-    }
-
-    /** Receives the installer's result and shows Android's confirm screen. */
-    public static final class InstallReceiver extends BroadcastReceiver {
-        @Override
-        public void onReceive(Context c, Intent i) {
-            int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            }
-        }
     }
 
     private Updater() {}
