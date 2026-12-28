@@ -486,7 +486,32 @@ final class Typist {
         waits = 0;
         if (!panel.isShown() && panel.getVisibility() != android.view.View.VISIBLE) return;
         words();
-        panel.offer(ic() == null || !smart() || !tail(ahead(1)).isEmpty() ? null : Saved.typed(ime, behind(90)));
+        Saved.Typed saved = ic() == null || !smart() || !tail(ahead(1)).isEmpty() ? null : Saved.typed(ime, behind(90));
+        panel.offer(saved);
+        if (saved == null && ic() != null && smart() && tail(ahead(1)).isEmpty()) panel.emoji(Emoji.of(ime, lastWord()));
+    }
+
+    /** The word being typed, or the one just finished with a space. */
+    private String lastWord() {
+        String b = behind(40);
+        if (typing() && !tapped.isEmpty() && !head(b).equals(tapped)) return tapped; // the app has not caught up
+        return head(b.endsWith(" ") ? b.substring(0, b.length() - 1) : b);
+    }
+
+    /** The emoji was tapped: it goes after the word, which stays. */
+    void addEmoji(String emoji) {
+        InputConnection ic = ic();
+        if (ic == null) return;
+        ic.beginBatchEdit();
+        if (!head(behind(60)).isEmpty()) finishWord(" ");
+        String b = behind(1);
+        ic.commitText((b.isEmpty() || Character.isWhitespace(b.charAt(0)) ? "" : " ") + emoji + " ", 1);
+        ic.endBatchEdit();
+        moveOn();
+        startWord();
+        ownSpace = true;
+        spaceAt = 0;
+        refresh();
     }
 
     private void words() {

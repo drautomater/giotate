@@ -21,6 +21,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 
 /** The full keyboard: letters in English and Greek with suggestions and swiping, numbers, symbols and emoji. */
@@ -40,19 +41,6 @@ final class LetterPanel extends LinearLayout {
             FORMS.put(s.substring(0, 1), s.substring(1));
     }
 
-    private static final String EMOJIS =
-            "\uD83D\uDE00 \uD83D\uDE02 \uD83E\uDD23 \uD83D\uDE0A \uD83D\uDE09 \uD83D\uDE0D \uD83D\uDE18 \uD83D\uDE1C "
-            + "\uD83D\uDE0E \uD83E\uDD14 \uD83D\uDE05 \uD83D\uDE42 \uD83D\uDE43 \uD83D\uDE44 \uD83D\uDE2C \uD83D\uDE34 "
-            + "\uD83D\uDE22 \uD83D\uDE2D \uD83D\uDE21 \uD83D\uDE31 \uD83E\uDD17 \uD83D\uDE4F \uD83D\uDC4D \uD83D\uDC4E "
-            + "\uD83D\uDC4C \uD83D\uDC4F \uD83D\uDE4C \uD83D\uDCAA \uD83D\uDC4B \uD83E\uDD1D \u270C\uFE0F \uD83E\uDD1E "
-            + "\u2764\uFE0F \uD83D\uDC95 \uD83D\uDC99 \uD83D\uDC9A \uD83D\uDC94 \uD83D\uDD25 \u2728 \uD83C\uDF89 "
-            + "\uD83C\uDF82 \uD83C\uDF81 \uD83C\uDF7B \uD83C\uDF7A \u2615 \uD83C\uDF55 \uD83C\uDF54 \uD83C\uDF69 "
-            + "\uD83D\uDE97 \uD83D\uDE99 \uD83D\uDD0B \u26A1 \uD83D\uDD11 \uD83D\uDEE0\uFE0F \u26FD \uD83D\uDEA6 "
-            + "\u2708\uFE0F \uD83C\uDFE0 \uD83C\uDFD6\uFE0F \uD83C\uDF0A \u2600\uFE0F \uD83C\uDF27\uFE0F \uD83C\uDF19 \u2B50 "
-            + "\uD83D\uDCCD \uD83D\uDCDE \uD83D\uDCF1 \uD83D\uDCF7 \uD83D\uDCE7 \uD83D\uDCC5 \u23F0 \uD83D\uDCB0 "
-            + "\uD83D\uDCB3 \uD83D\uDCC4 \u2705 \u274C \u26A0\uFE0F \u2753 \u2757 \uD83D\uDCAF "
-            + "\uD83D\uDC76 \uD83D\uDC68 \uD83D\uDC69 \uD83D\uDC74 \uD83D\uDC75 \uD83D\uDC36 \uD83D\uDC31 \u26BD "
-            + "\uD83D\uDC40 \uD83D\uDE4B \uD83E\uDD37 \uD83E\uDD26 \uD83D\uDE08 \uD83D\uDCA9 \uD83C\uDDE6\uD83C\uDDFA \uD83C\uDDEC\uD83C\uDDF7";
 
 
     // the look of the keys
@@ -85,7 +73,7 @@ final class LetterPanel extends LinearLayout {
     /** The finger that is typing right now. */
     private Key held;
     private boolean swiping;
-    private float downX, downY;
+    private float downX, downY, restX, restY; // rest: where the finger last stayed
     private float[] path = new float[256];
     private int points;
     private final Runnable holding = this::openChoices;
@@ -125,7 +113,9 @@ final class LetterPanel extends LinearLayout {
             s.setOnClickListener(v -> {
                 Object w = v.getTag();
                 if (w == null) return;
-                if (w instanceof Saved.Typed) typist.drop((Saved.Typed) w); else typist.pick((String) w);
+                if (w instanceof Saved.Typed) typist.drop((Saved.Typed) w);
+                else if (w instanceof EmojiOffer) typist.addEmoji(((EmojiOffer) w).emoji);
+                else typist.pick((String) w);
                 afterEdit();
             });
             s.setOnLongClickListener(v -> { if (!(v.getTag() instanceof String)) return false; typist.forget((String) v.getTag()); return true; });
@@ -404,26 +394,52 @@ final class LetterPanel extends LinearLayout {
         return s;
     }
 
+    private int emojiTab = -1; // the recent ones, or a page number
+
     private void buildEmoji() {
-        ScrollView scroll = new ScrollView(getContext());
-        LinearLayout grid = new LinearLayout(getContext());
+        String recent = Prefs.sp(ime).getString("emoji_recent", "").trim();
+        if (emojiTab < 0 && recent.isEmpty()) emojiTab = 0;
+        if (emojiTab >= 0 && recent.isEmpty()) recent = null;
+        final ScrollView scroll = new ScrollView(getContext());
+        final LinearLayout grid = new LinearLayout(getContext());
         grid.setOrientation(VERTICAL);
-        String recent = Prefs.sp(ime).getString("emoji_recent", "");
-        String[] all = (recent.isEmpty() ? EMOJIS : recent + " " + EMOJIS).split(" ");
+        final LinearLayout tabs = new LinearLayout(getContext());
+        final int first = recent == null || recent.isEmpty() ? 0 : -1;
+        for (int i = first; i < Emoji.PAGES.length; i++) {
+            final int page = i;
+            TextView t = ime.textKey(i < 0 ? "\uD83D\uDD52" : Emoji.TABS[i], 17, 0xFFFFFFFF);
+            ime.flat(t);
+            t.setContentDescription(i < 0 ? "Recent emojis" : "Emojis " + i);
+            t.setAlpha(i == emojiTab ? 1 : 0.45f);
+            t.setOnClickListener(v -> {
+                emojiTab = page;
+                for (int k = 0; k < tabs.getChildCount(); k++) tabs.getChildAt(k).setAlpha(k == page - first ? 1 : 0.45f);
+                fill(grid, page);
+                scroll.scrollTo(0, 0);
+            });
+            tabs.addView(t, new LayoutParams(0, -1, 1));
+        }
+        keys.addView(tabs, new LayoutParams(-1, ime.dp(wide ? 28 : 36)));
+        fill(grid, emojiTab);
+        scroll.addView(grid);
+        keys.addView(scroll, new LayoutParams(-1, tallRow * 3 - ime.dp(wide ? 28 : 36)));
+    }
+
+    private void fill(LinearLayout grid, int page) {
+        grid.removeAllViews();
+        List<String> all = page < 0 ? java.util.Arrays.asList(Prefs.sp(ime).getString("emoji_recent", "").trim().split(" "))
+                : Emoji.page(ime, Emoji.PAGES[page]);
         LinearLayout row = null;
         int n = 0;
-        java.util.HashSet<String> seen = new java.util.HashSet<>();
         for (String e : all) {
-            if (!seen.add(e)) continue;
-            if (n++ % 8 == 0) grid.addView(row = new LinearLayout(getContext()), new LayoutParams(-1, tallRow));
+            if (e.isEmpty()) continue;
+            if (n++ % 8 == 0) grid.addView(row = new LinearLayout(getContext()), new LayoutParams(-1, tallRow * 3 / 4));
             TextView k = ime.textKey(e, 25, 0xFFFFFFFF);
             ime.flat(k);
             k.setOnClickListener(v -> { typist.symbol(e); keepRecent(e); });
             row.addView(k, new LayoutParams(0, -1, 1));
         }
-        while (n++ % 8 != 0) row.addView(new View(getContext()), new LayoutParams(0, -1, 1));
-        scroll.addView(grid);
-        keys.addView(scroll, new LayoutParams(-1, tallRow * 3));
+        while (row != null && n++ % 8 != 0) row.addView(new View(getContext()), new LayoutParams(0, -1, 1));
     }
 
     // ---------- saved messages and copied things ----------
@@ -647,6 +663,9 @@ final class LetterPanel extends LinearLayout {
             points = 0;
             downX = ox + e.getX(p);
             downY = oy + e.getY(p);
+            restX = downX;
+            restY = downY;
+            point(downX, downY);
             k.setPressed(true);
             k.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             note(noteStays ? note.getText().toString() : null);
@@ -671,6 +690,7 @@ final class LetterPanel extends LinearLayout {
             upAt = e.getEventTime();
             endX = ox + e.getX(p);
             endY = oy + e.getY(p);
+            if (held == k && swiping) point(endX, endY);
             if (held == k) finish(); else k.setPressed(false);
         } else if (a == MotionEvent.ACTION_CANCEL) {
             drop();
@@ -679,7 +699,15 @@ final class LetterPanel extends LinearLayout {
     }
 
     private void moved(float x, float y) {
+        if (held.isLetter) point(x, y);
         if (!swiping) {
+            // a key is only held while the finger rests: one that is setting off on a swipe waits for no pop-up
+            if (held.isLetter && Math.hypot(x - restX, y - restY) > unit * 0.2f) {
+                restX = x;
+                restY = y;
+                ui.removeCallbacks(holding);
+                ui.postDelayed(holding, Prefs.hold(ime));
+            }
             boolean away = Math.hypot(x - downX, y - downY) > unit * 0.75f;
             if (!away || !held.isLetter || unit <= 1 || Typist.brain == null || !typist.smart()
                     || !Prefs.sp(ime).getBoolean(Prefs.SWIPE, true)) return;
@@ -688,9 +716,8 @@ final class LetterPanel extends LinearLayout {
             held.setPressed(false);
             Rect r = place(held);
             over.trailFrom(r.left + downX - held.getLeft(), r.top + downY - ((View) held.getParent()).getTop());
-            point(downX, downY);
         }
-        point(x, y);
+        if (!held.isLetter) return;
         Rect r = place(held);
         over.trailTo(r.left + x - held.getLeft(), r.top + y - ((View) held.getParent()).getTop());
     }
@@ -832,6 +859,22 @@ final class LetterPanel extends LinearLayout {
             slots[i].setTypeface(i == 1 ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
             slots[i].setClickable(w[i] != null);
         }
+    }
+
+    private static final class EmojiOffer {
+        final String emoji;
+        EmojiOffer(String emoji) { this.emoji = emoji; }
+    }
+
+    /** The emoji that goes with the word just typed, on the right. */
+    void emoji(String e) {
+        if (e == null) return;
+        TextView s = slots[2];
+        s.setText(e);
+        s.setTag(new EmojiOffer(e));
+        s.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 22);
+        s.setTextColor(0xFFFFFFFF);
+        s.setClickable(true);
     }
 
     /** The name of a saved message has been typed: tapping this puts the message there instead. */

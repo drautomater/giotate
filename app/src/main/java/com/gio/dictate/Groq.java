@@ -316,19 +316,42 @@ final class Groq {
 
     static String transcribeOnce(String key, String model, String lang, String vocab, byte[] pcm)
             throws IOException {
-        String[] first = request(key, model, lang, vocab, pcm);
+        String[] first = request(key, model, lang, vocab, pcm, true);
+        if (fromPrompt(first[0], vocab)) {
+            // given silence, the speech model can say the prompt back. Listen once more without it
+            String plain = request(key, model, lang, vocab, pcm, false)[0];
+            if (!shares(first[0], plain)) return "";
+        }
         String again = TWO.equals(lang) ? secondLook(first[1], first[0]) : null;
         if (again == null) return first[0];
         try {
-            String[] second = request(key, model, again, vocab, pcm);
+            String[] second = request(key, model, again, vocab, pcm, true);
             return second[0].isEmpty() ? first[0] : second[0];
         } catch (IOException e) {
             return first[0];
         }
     }
 
+    private static java.util.Set<String> wordsOf(String s) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String w : s.split("[^\\p{L}\\p{M}]+")) if (!w.isEmpty()) out.add(w.toLowerCase(java.util.Locale.ROOT));
+        return out;
+    }
+
+    /** A few words, every one of them out of the prompt, such as the name of the business. */
+    static boolean fromPrompt(String text, String vocab) {
+        java.util.Set<String> said = wordsOf(text);
+        return !said.isEmpty() && said.size() <= 8 && wordsOf(PROMPT_HEAD + " Names and terms " + vocab + " " + GREEK_PROMPT).containsAll(said);
+    }
+
+    private static boolean shares(String a, String b) {
+        java.util.Set<String> other = wordsOf(b);
+        for (String w : wordsOf(a)) if (w.length() > 2 && other.contains(w)) return true;
+        return false;
+    }
+
     /** Returns the text and the language it was heard in, "" if that was not said. */
-    private static String[] request(String key, String model, String lang, String vocab, byte[] pcm)
+    private static String[] request(String key, String model, String lang, String vocab, byte[] pcm, boolean prompted)
             throws IOException {
         boolean two = TWO.equals(lang), el = "el".equals(lang);
         String boundary = "----gio" + System.nanoTime();
@@ -338,7 +361,9 @@ final class Groq {
         field(o, boundary, "response_format", two || el ? "verbose_json" : "json");
         field(o, boundary, "temperature", "0");
         if (!lang.isEmpty() && !two) field(o, boundary, "language", lang);
-        if (!vocab.isEmpty()) {
+        if (!prompted) {
+            // nothing for it to copy
+        } else if (!vocab.isEmpty()) {
             String v = vocab; // the speech model only reads a short prompt, newest words come first
             int room = two || el ? 380 : 500; // Greek takes up more of it
             if (v.length() > room) v = v.substring(0, Math.max(v.lastIndexOf(',', room), 1));

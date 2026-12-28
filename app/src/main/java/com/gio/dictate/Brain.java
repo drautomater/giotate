@@ -337,8 +337,10 @@ final class Brain {
         float length = even(path, points, line);
         List<Word> best = new ArrayList<>();
         HashMap<String, Float> likely = expected(before, wantGreek);
-        match(base, line, length, path, points, keys, ideal, likely, best);
-        match(mine.list(wantGreek), line, length, path, points, keys, ideal, likely, best);
+        float[] bar = new float[8]; // the best scores so far: no need to look closer at a word that cannot reach them
+        java.util.Arrays.fill(bar, -1e9f);
+        match(base, line, length, path, points, keys, ideal, likely, best, bar);
+        match(mine.list(wantGreek), line, length, path, points, keys, ideal, likely, best, bar);
         Collections.sort(best, (a, b) -> Float.compare(b.score, a.score));
         for (Word w : best) {
             if (out.size() == 4) break;
@@ -348,7 +350,7 @@ final class Brain {
     }
 
     private void match(Words from, float[] line, float length, float[] path, int points, Keys keys, float[] ideal,
-            HashMap<String, Float> likely, List<Word> best) {
+            HashMap<String, Float> likely, List<Word> best, float[] bar) {
         float sx = path[0], sy = path[1], ex = path[points * 2 - 2], ey = path[points * 2 - 1];
         List<int[]> ranges = new ArrayList<>();
         boolean[] canEnd = new boolean[0x400];
@@ -358,6 +360,7 @@ final class Brain {
             canEnd[c] = sq(ex - keys.x[c]) + sq(ey - keys.y[c]) < 2f;
         }
         if (keys.has['\u03C2'] && sq(ex - keys.x['\u03C2']) + sq(ey - keys.y['\u03C2']) < 2f) canEnd['\u03C3'] = true;
+        List<float[]> turns = turns(line);
         char[] s = new char[32];
         float[] corners = new float[66];
         for (int[] r : ranges) for (int i = r[0]; i < r[1]; i++) {
@@ -398,11 +401,61 @@ final class Brain {
             // every letter of the word should have been passed
             float missed = 0;
             for (int k = 1; k < m - 1; k++) missed += Math.max(0, near(path, points, corners[k * 2], corners[k * 2 + 1]) - 0.2f);
-            float cost = off * 9 + shape * 9 + missed * 3.2f + Math.abs(length - len) * 0.5f;
+            // where the finger came down and where it left say the most
+            float cost = off * 5 + shape * 3.5f + missed * 2.5f + Math.abs(length - len) * 0.5f
+                    + 1.5f * (sq(sx - corners[0]) + sq(sy - corners[1])) + 2 * (sq(ex - corners[m * 2 - 2]) + sq(ey - corners[m * 2 - 1]));
+            // a sharp turn of the finger is nearly always at a letter
+            for (float[] t : turns) {
+                float d = 9;
+                for (int k = 0; k < m; k++) d = Math.min(d, sq(t[0] - corners[k * 2]) + sq(t[1] - corners[k * 2 + 1]));
+                cost += t[2] * Math.min(2, Math.max(0, d - 0.15f));
+            }
             String w = from.word(i);
             if (mine.unwanted(w)) continue;
-            best.add(new Word(w, chance(w, from.q(i), likely) * 0.75f - cost, true));
+            float score = chance(w, from.q(i), likely) * 1.35f - cost;
+            if (score <= bar[0]) continue;
+            score -= 10 * warped(line, ideal);
+            if (score <= bar[0]) continue;
+            int at = 0;
+            while (at + 1 < bar.length && score > bar[at + 1]) { bar[at] = bar[at + 1]; at++; }
+            bar[at] = score;
+            best.add(new Word(w, score, true));
         }
+    }
+
+    /** How far apart two lines are when each may run a little ahead of the other: a thumb does not move evenly. */
+    private static float warped(float[] a, float[] b) {
+        float[] last = new float[STEPS], now = new float[STEPS];
+        for (int i = 0; i < STEPS; i++) {
+            java.util.Arrays.fill(now, 1e9f);
+            for (int j = Math.max(0, i - 5); j <= Math.min(STEPS - 1, i + 5); j++) {
+                float from = i == 0 && j == 0 ? 0 : 1e9f;
+                if (i > 0) from = Math.min(from, last[j]);
+                if (j > 0) from = Math.min(from, now[j - 1]);
+                if (i > 0 && j > 0) from = Math.min(from, last[j - 1]);
+                now[j] = from + sq(a[i * 2] - b[j * 2]) + sq(a[i * 2 + 1] - b[j * 2 + 1]);
+            }
+            float[] spare = last;
+            last = now;
+            now = spare;
+        }
+        return last[STEPS - 1] / STEPS;
+    }
+
+    /** Where a line turns sharply: x, y and how much that says. */
+    private static List<float[]> turns(float[] line) {
+        List<float[]> out = new ArrayList<>();
+        float[] angle = new float[STEPS];
+        for (int i = 2; i < STEPS - 2; i++) {
+            float ax = line[i * 2] - line[i * 2 - 4], ay = line[i * 2 + 1] - line[i * 2 - 3];
+            float bx = line[i * 2 + 4] - line[i * 2], by = line[i * 2 + 5] - line[i * 2 + 1];
+            double n = Math.hypot(ax, ay) * Math.hypot(bx, by);
+            if (n > 1e-6) angle[i] = (float) Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / n)));
+        }
+        for (int i = 2; i < STEPS - 2; i++)
+            if (angle[i] > 1 && angle[i] >= angle[i - 1] && angle[i] > angle[i + 1])
+                out.add(new float[]{line[i * 2], line[i * 2 + 1], Math.min(1, angle[i] - 0.7f)});
+        return out;
     }
 
     private static float near(float[] p, int n, float x, float y) {
