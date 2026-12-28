@@ -23,6 +23,8 @@ final class Prefs {
     static final String REPLY = "smart_reply";
     static final String AUTO_FIX = "auto_fix";
     static final String NUMBERS = "number_row";
+    static final String HOLD = "hold_ms";
+    static final int DEF_HOLD = 260, MIN_HOLD = 120, MAX_HOLD = 600;
     static final String SWIPE = "swipe_typing";
     static final String GREEK = "greek";
     static final String LETTERS_FIRST = "letters_first";
@@ -48,6 +50,7 @@ final class Prefs {
             if ("whisper-large-v3-turbo".equals(s.getString(STT_MODEL, "").trim())) e.remove(STT_MODEL);
             e.apply();
         }
+        if (!s.getBoolean("mig24", false)) s.edit().putBoolean("mig24", true).remove(LIVE).apply(); // see live()
         // v1.17: private builds listen on switching in again. 1.15 and 1.16 stored "off" by themselves.
         String done = "mig17_" + EDITION;
         if (PRIVATE && !s.getBoolean(done, false)) {
@@ -107,6 +110,18 @@ final class Prefs {
         return text;
     }
 
+    /** Keeps what Groq said about today's allowance, for the settings screen. */
+    static void saveLeft(Context c) {
+        if (Groq.LEFT.isEmpty()) return;
+        StringBuilder b = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : new java.util.TreeMap<>(Groq.LEFT).entrySet())
+            b.append(b.length() == 0 ? "" : "\n").append(e.getKey().replace("openai/", "")).append(": ").append(e.getValue());
+        sp(c).edit().putString("left", b.toString()).putLong("left_at", System.currentTimeMillis()).apply();
+    }
+
+    /** How long a key is held before it does its other job, in milliseconds. */
+    static int hold(Context c) { return sp(c).getInt(HOLD, DEF_HOLD); }
+
     static void addHistory(Context c, String text) {
         try {
             org.json.JSONArray old = new org.json.JSONArray(sp(c).getString(HISTORY, "[]"));
@@ -118,9 +133,9 @@ final class Prefs {
         }
     }
 
-    /** Live words cost extra Groq requests, so they are off by default for the team's shared key. */
+    /** Live words cost extra Groq requests, and since December 2026 a free key gets about 100 a day. */
     static boolean live(Context c) {
-        return sp(c).getBoolean(LIVE, !"team".equals(EDITION));
+        return sp(c).getBoolean(LIVE, false);
     }
 
     /** Counts one live preview against today's allowance. False once the allowance is used. */

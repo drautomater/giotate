@@ -218,7 +218,9 @@ final class Typist {
             return;
         }
         ic.beginBatchEdit();
-        boolean ours = ownSpace && behind(1).equals(" ");
+        String b = behind(2);
+        // a space of ours, or one typed before noticing that the sentence ends here
+        boolean ours = b.endsWith(" ") && (ownSpace || ".,!?".contains(ch) && b.length() == 2 && Character.isLetterOrDigit(b.charAt(0)));
         if (ours) ic.deleteSurroundingText(1, 0); else finishWord(ch);
         String next = ahead(1);
         boolean gap = ours && (next.isEmpty() || !Character.isWhitespace(next.charAt(0)));
@@ -296,16 +298,24 @@ final class Typist {
         if (word.isEmpty() || !tail(ahead(1)).isEmpty()) return;
         String rest = all.substring(0, all.length() - word.length());
         // part of an address, a handle or a file name
-        if (!rest.isEmpty() && "@/\\#_.".indexOf(rest.charAt(rest.length() - 1)) >= 0) return;
+        boolean joined = false;
+        if (!rest.isEmpty() && "@/\\#_.".indexOf(rest.charAt(rest.length() - 1)) >= 0) {
+            joined = rest.endsWith(".") && forgottenSpace(br, rest, word);
+            if (!joined && !rest.endsWith(" .") && !rest.equals(".")) return;
+        }
         String[] ctx = Brain.before(rest);
         String now = word;
+        int times = 1;
         if (Prefs.sp(ime).getBoolean(Prefs.AUTO_FIX, true) && word.equals(tapped)
                 && !Saved.hasWord(ime, word)) { // the name of a saved message is never a typing mistake
             Brain.Answer a = br.look(word, touches(), panel.keys(), ctx, false);
             if (a.fix != null && !word.equals(kept)) now = a.fix;
+            else if (!a.known && a.alone && word.length() > 2) // a name is learned at once, any other new word the second time
+                times = Character.isUpperCase(word.charAt(0)) && ctx[0] != null && !"^".equals(ctx[0]) ? Mine.REAL : Mine.REAL / 2;
             br.landed(now, touches(), panel.keys());
         }
         if (now.equals(word) && word.equals(tapped)) now = Brain.sigma(word);
+        if (joined && !word.equals(kept)) now = " " + Brain.capital(now);
         if (!now.equals(word)) {
             ic.deleteSurroundingText(word.length(), 0);
             ic.commitText(now, 1);
@@ -315,16 +325,30 @@ final class Typist {
                 fixedTo = now + end;
             }
         }
-        if (ime.mayRemember() && word.equals(tapped)) for (String w : now.split(" ")) br.learn(ctx, w, 1);
+        if (ime.mayRemember() && word.equals(tapped)) for (String w : now.trim().split(" ")) br.learn(ctx, w, times);
+    }
+
+    private static final java.util.Set<String> SITES = new java.util.HashSet<>(java.util.Arrays.asList(("com au net org io co app uk gr info "
+            + "gov edu me tv ai html pdf jpg png doc docx xls csv txt zip apk site store shop online dev page link live cloud tech "
+            + "biz us nz eu ly to be in it is no so my").split(" ")));
+
+    /** "good.actually": two everyday words with only a full stop between them, and not a web address or a file. */
+    private static boolean forgottenSpace(Brain br, String rest, String word) {
+        String first = head(rest.substring(0, rest.length() - 1));
+        int from = rest.length() - 1 - first.length();
+        return first.length() > 1 && word.length() > 2 && (from == 0 || Character.isWhitespace(rest.charAt(from - 1)))
+                && !SITES.contains(word.toLowerCase(Locale.ROOT)) && br.ordinary(first) && br.meansWord(word);
     }
 
     private long letterAt;
 
     /** Some apps answer with the text as it was a moment ago when someone types fast. */
     private boolean late(String all, String word) {
-        int missing = tapped.length() - word.length();
-        return missing > 0 && missing <= 3 && spotCount > 0 && System.currentTimeMillis() - letterAt < 400 && tapped.startsWith(word);
+        return spotCount > 0 && !word.equals(tapped) && typing() && (tapped.startsWith(word) || word.startsWith(tapped));
     }
+
+    /** A key was hit so recently that the app may not have caught up with it. */
+    private boolean typing() { return System.currentTimeMillis() - letterAt < 1200; }
 
     private float[] touches() {
         return spotCount <= 0 ? null : java.util.Arrays.copyOf(spots, spotCount * 2);
@@ -358,6 +382,7 @@ final class Typist {
             if (!tapped.isEmpty()) {
                 if (spotCount > 0 && Words.plain(tapped.charAt(tapped.length() - 1)) != 0) spotCount--;
                 tapped = tapped.substring(0, tapped.length() - 1);
+                letterAt = System.currentTimeMillis();
             }
         }
         refresh();
@@ -372,10 +397,11 @@ final class Typist {
     }
 
     /** capital: 0 as it comes, 1 first letter, 2 all of it. */
-    void swipe(float[] path, int points, boolean greek, int capital) {
+    /** False when it looks like no word at all. */
+    boolean swipe(float[] path, int points, boolean greek, int capital) {
         Brain br = brain;
         InputConnection ic = ic();
-        if (br == null || ic == null) return;
+        if (br == null || ic == null) return false;
         ic.beginBatchEdit();
         if (!head(behind(60)).isEmpty() && !ownSpace) finishWord("");
         String all = behind(90);
@@ -397,6 +423,7 @@ final class Typist {
         }
         ic.endBatchEdit();
         refresh();
+        return !words.isEmpty();
     }
 
     /** A suggestion was tapped. */
@@ -448,10 +475,15 @@ final class Typist {
     // ---------- the suggestion bar ----------
     void refresh() {
         ui.removeCallbacks(look);
-        ui.post(look);
+        // suggestions ask the app for its text, which can take a while: never in the way of the next key
+        ui.postDelayed(look, System.currentTimeMillis() - letterAt < 250 ? 40 : 0);
     }
 
+    private int waits;
+
     private void look() {
+        if (panel.touched() && waits++ < 8) { ui.postDelayed(look, 30); return; }
+        waits = 0;
         if (!panel.isShown() && panel.getVisibility() != android.view.View.VISIBLE) return;
         words();
         panel.offer(ic() == null || !smart() || !tail(ahead(1)).isEmpty() ? null : Saved.typed(ime, behind(90)));
@@ -463,6 +495,10 @@ final class Typist {
         if (br == null || ic == null || !smart()) { panel.suggest(null, null, null, false); return; }
         String all = behind(90), h = head(all), t = tail(ahead(40));
         if (late(all, h)) { all = all.substring(0, all.length() - h.length()) + tapped; h = tapped; }
+        if (!h.equals(tapped) && spotCount > 0 && typing()) { // still catching up: decide once it has
+            ui.postDelayed(look, 150);
+            return;
+        }
         if (!h.equals(tapped)) { tapped = h; spotCount = h.isEmpty() ? 0 : -1; } // the cursor was moved
         if (!swiped.isEmpty() && all.endsWith(swiped)) { // other readings of the last swipe
             panel.suggest(get(others, 1), get(others, 0), get(others, 2), false);

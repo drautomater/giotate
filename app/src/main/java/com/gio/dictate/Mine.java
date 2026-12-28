@@ -175,6 +175,17 @@ final class Mine {
         return w;
     }
 
+    /** The words it has made its own that are not in the lists, in order. */
+    List<String> learned(Words english, Words greekList) {
+        List<String> all = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : words.entrySet()) {
+            Words b = Words.isGreek(e.getKey()) ? greekList : english;
+            if (e.getValue() >= REAL && (b == null || b.known(e.getKey()) == 0)) all.add(e.getKey());
+        }
+        Collections.sort(all, String.CASE_INSENSITIVE_ORDER);
+        return all;
+    }
+
     private void trimWords() {
         for (int least = 1; words.size() > MAX_WORDS * 3 / 4; least++) {
             java.util.Iterator<Integer> it = words.values().iterator();

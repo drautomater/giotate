@@ -251,7 +251,7 @@ final class Words {
                     }
                 }
             // a letter too many
-            if (n > 2) walk(node, i + 1, spent + (want == last ? 2.2f : i > 0 && cost.of(i, last) < 3.5f ? 3.4f : EXTRA),
+            if (n > 2) walk(node, i + 1, spent + (want == last ? 2.2f : i == 0 ? EXTRA + 1.5f : cost.of(i, last) < 3.5f ? 3.4f : EXTRA),
                     slips + 1, last);
             if (node > 0) missed(node, i, spent, slips);
         }

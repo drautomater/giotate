@@ -352,7 +352,7 @@ final class Groq {
                 .getBytes(StandardCharsets.UTF_8));
         o.write(wav(normalise(pcm)));
         o.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        String body = post("audio/transcriptions", key,
+        String body = post("audio/transcriptions", key, model,
                 "multipart/form-data; boundary=" + boundary, o.toByteArray(), 30000);
         try {
             JSONObject r = new JSONObject(body);
@@ -360,6 +360,16 @@ final class Groq {
         } catch (Exception e) {
             throw new IOException("Unexpected reply from Groq");
         }
+    }
+
+    /** Fillers, second thoughts and stutters: signs that a dictation needs tidying up. */
+    private static final java.util.regex.Pattern MESSY = java.util.regex.Pattern.compile("(?i)\\b(u+m+|u+h+|e+r+m*|hmm+|"
+            + "you know|i mean|sorry|no wait|wait no|actually|scratch that|(\\w+) \\2)\\b|\\.\\.\\.|\u2026");
+
+    /** A short, clean sentence goes in as it is. Rewriting it costs a request and changes nothing. */
+    static boolean clean(String text) {
+        return text.split("\\s+").length <= 14 && Character.isUpperCase(text.charAt(0))
+                && ".!?".indexOf(text.charAt(text.length() - 1)) >= 0 && !MESSY.matcher(text).find();
     }
 
     /** Rewrites text, and falls back to the sibling model if this one is out of quota or down. */
@@ -403,12 +413,12 @@ final class Groq {
             req.put("messages", msgs);
             String body;
             try {
-                body = post("chat/completions", key, "application/json",
+                body = post("chat/completions", key, model, "application/json",
                         req.toString().getBytes(StandardCharsets.UTF_8), 15000);
             } catch (IOException e) {
                 if (e.getMessage() == null || !e.getMessage().startsWith("Groq error 400")) throw e;
                 req.remove("reasoning_effort"); // model without reasoning controls
-                body = post("chat/completions", key, "application/json",
+                body = post("chat/completions", key, model, "application/json",
                         req.toString().getBytes(StandardCharsets.UTF_8), 15000);
             }
             String out = new JSONObject(body).getJSONArray("choices").getJSONObject(0)
@@ -473,7 +483,7 @@ final class Groq {
         new Thread(() -> { for (HttpURLConnection c : all) try { c.disconnect(); } catch (Throwable ignored) { } }).start();
     }
 
-    private static String post(String path, String key, String contentType, byte[] data, int readMs)
+    private static String post(String path, String key, String model, String contentType, byte[] data, int readMs)
             throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(BASE + path).openConnection();
         LIVE.add(c);
@@ -490,6 +500,7 @@ final class Groq {
                 os.write(data);
             }
             int code = c.getResponseCode();
+            count(model, c.getHeaderField("x-ratelimit-remaining-requests"), c.getHeaderField("x-ratelimit-limit-requests"));
             InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
             String body = in == null ? "" : readAll(in);
             if (code >= 400) throw new Refused(code, friendly(code, body));
@@ -498,6 +509,13 @@ final class Groq {
             LIVE.remove(c);
             c.disconnect();
         }
+    }
+
+    /** What Groq says is left of today's requests, by model. The allowance is shared by everyone on the same key. */
+    static final java.util.Map<String, String> LEFT = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void count(String model, String left, String all) {
+        if (left != null && all != null) LEFT.put(model, left + " of " + all);
     }
 
     private static String readAll(InputStream in) throws IOException {
@@ -511,8 +529,9 @@ final class Groq {
 
     private static String friendly(int code, String body) {
         if (code == 401) return "Groq key rejected. Check it in the GIOTATE app";
-        if (code == 429) return body.contains("per day")
-                ? "Today's Groq limit is used up" : "Groq is busy, wait a few seconds";
+        if (code == 429) return body.contains("per day") ? "Today's Groq limit is used up"
+                : body.contains("per hour") ? "This hour's Groq limit is used up"
+                : "Too many Groq requests at once, wait a minute";
         String msg = "";
         try {
             msg = new JSONObject(body).getJSONObject("error").optString("message", "");

@@ -423,7 +423,7 @@ public class DictateIME extends InputMethodService {
                 buzz(x);
                 count[0] = 0;
                 once.run();
-                ui.postDelayed(loop[0], 380);
+                ui.postDelayed(loop[0], Prefs.hold(this) + 60);
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 x.setPressed(false);
                 ui.removeCallbacks(loop[0]);
@@ -449,13 +449,18 @@ public class DictateIME extends InputMethodService {
         void done();
     }
 
+    private Runnable early;
+
+    /** The next key is down before the space bar is up: the space was meant to come first. */
+    void spaceFirst() { if (early != null) early.run(); }
+
     /** Space bar: tap for a space, slide to move the cursor. */
     void spaceBar(View v, Runnable tap) { spaceBar(v, tap, null); }
 
     /** With slide: a quick slide is that, and holding still first moves the cursor. */
     void spaceBar(View v, Runnable tap, Slide slide) {
         final float[] from = new float[1];
-        final boolean[] slid = new boolean[1], cursor = new boolean[1], over = new boolean[1];
+        final boolean[] used = new boolean[1], slid = new boolean[1], cursor = new boolean[1], over = new boolean[1];
         final Runnable hold = () -> {
             if (!v.isPressed() || slid[0]) return;
             cursor[0] = true;
@@ -464,13 +469,25 @@ public class DictateIME extends InputMethodService {
         v.setOnClickListener(x -> tap.run());
         v.setOnTouchListener((x, e) -> {
             int a = e.getActionMasked();
+            if (used[0] && a != MotionEvent.ACTION_DOWN) { // the space is in already
+                if (a != MotionEvent.ACTION_MOVE) x.setPressed(false);
+                return true;
+            }
             if (a == MotionEvent.ACTION_DOWN) {
                 x.setPressed(true);
                 buzz(x);
                 from[0] = e.getX();
                 slid[0] = over[0] = false;
                 cursor[0] = slide == null;
-                if (slide != null) ui.postDelayed(hold, 350);
+                if (slide != null) ui.postDelayed(hold, Prefs.hold(this) + 40);
+                early = () -> {
+                    early = null;
+                    if (over[0] || cursor[0] && slid[0]) return;
+                    used[0] = true;
+                    ui.removeCallbacks(hold);
+                    tap.run();
+                };
+                used[0] = false;
             } else if (a == MotionEvent.ACTION_MOVE && !cursor[0]) {
                 float far = Math.abs(e.getX() - from[0]);
                 if (far > dp(14)) slid[0] = true;
@@ -488,6 +505,7 @@ public class DictateIME extends InputMethodService {
                 x.setPressed(false);
                 ui.removeCallbacks(hold);
                 boolean up = a == MotionEvent.ACTION_UP;
+                early = null;
                 if (over[0]) { if (up) slide.done(); else slide.over(false); }
                 else if (up && !(cursor[0] && slid[0])) tap.run(); // thumbs move a little when they tap fast
             }
@@ -1328,6 +1346,7 @@ public class DictateIME extends InputMethodService {
         String text, raw = "", error;
         boolean scratch; // "scratch that"
         boolean saved;   // a saved message, word for word
+        String untidied; // why it was typed as heard
     }
 
     /** A recording and all the settings it is to be worked out with, read before leaving the main thread. */
@@ -1341,6 +1360,7 @@ public class DictateIME extends InputMethodService {
         final String setLlm = Prefs.get(ctx, Prefs.LLM_MODEL, Prefs.DEF_LLM);
         final String lang, tone, extras = extras();
         final String vocab = Prefs.sp(ctx).getString(Prefs.VOCAB, Prefs.DEF_VOCAB).trim();
+        final String style = Prefs.sp(ctx).getString(Prefs.STYLE, "").trim();
         final boolean polish = Prefs.sp(ctx).getBoolean(Prefs.POLISH, true);
 
         Work(int myJob, byte[] data, Ask what, String pkg) {
@@ -1395,7 +1415,7 @@ public class DictateIME extends InputMethodService {
             } else if (to != null) {
                 ui.post(() -> armWatchdog(myJob, POLISH_LIMIT_MS + 5000));
                 out = inLanguage(myJob, key, llm, Groq.translateSystem(to) + tone + extra, Groq.toTranslate(text, to), to, false);
-            } else if (polish && text.split("\\s+").length >= 5) {
+            } else if (polish && text.split("\\s+").length >= 5 && !(style.isEmpty() && Groq.clean(text) && !Learner.touches(ctx, text))) {
                 ui.post(() -> armWatchdog(myJob, POLISH_LIMIT_MS));
                 try {
                     String p = Groq.chat(key, llm, Groq.POLISH_SYSTEM + tone + extra,
@@ -1405,6 +1425,8 @@ public class DictateIME extends InputMethodService {
                             && p.length() >= text.length() * 0.4
                             && Math.abs(Groq.greekPart(p) - Groq.greekPart(text)) < 0.35f; // never translated
                     if (sane) out = p;
+                } catch (Groq.Refused e) {
+                    if (e.code == 429) m.untidied = e.getMessage();
                 } catch (Exception ignored) {
                     // keep the raw transcript if the rewrite fails
                 }
@@ -1428,12 +1450,16 @@ public class DictateIME extends InputMethodService {
         armWatchdog(myJob, TRANSCRIBE_LIMIT_MS);
         pool.execute(() -> {
             try {
-                final Made m = work.run();
+                final Made m;
+                try { m = work.run(); } finally { Prefs.saveLeft(getApplicationContext()); }
                 if (m.scratch) {
                     ui.post(() -> { if (myJob == job) { ui.removeCallbacks(watchdog); job++; retryAudio = null; undoLast(); } });
                     return;
                 }
                 finish(myJob, m.text, m.raw, what, m.error, m.saved);
+                if (m.untidied != null && m.text != null) ui.post(() -> {
+                    if (myJob + 1 == job && state == IDLE) warn("Typed as you said it, not tidied up. " + m.untidied);
+                });
             } catch (Throwable e) {
                 if (mayWait && Waiting.noSignal(e)) putAside(myJob, data, what, pkg, explain(e));
                 else finish(myJob, null, "", what, explain(e) + AGAIN);
@@ -1821,18 +1847,17 @@ public class DictateIME extends InputMethodService {
 
     void enter() {
         InputConnection ic = getCurrentInputConnection();
-        EditorInfo ei = getCurrentInputEditorInfo();
         if (ic == null) return;
-        if (ei != null) {
-            int action = ei.imeOptions & EditorInfo.IME_MASK_ACTION;
-            boolean noAction = (ei.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0;
-            if (!noAction && action != EditorInfo.IME_ACTION_NONE
-                    && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
-                ic.performEditorAction(action);
-                return;
-            }
-        }
-        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        if (enterSends()) ic.performEditorAction(getCurrentInputEditorInfo().imeOptions & EditorInfo.IME_MASK_ACTION);
+        else sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+    }
+
+    /** Enter sends, searches or moves on here, rather than starting a new line. */
+    boolean enterSends() {
+        EditorInfo ei = getCurrentInputEditorInfo();
+        if (ei == null || (ei.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return false;
+        int action = ei.imeOptions & EditorInfo.IME_MASK_ACTION;
+        return action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED;
     }
 
     /** InputMethodService.switchToPreviousInputMethod (API 28), called by name. */

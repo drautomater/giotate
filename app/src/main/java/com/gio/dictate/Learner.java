@@ -51,6 +51,7 @@ final class Learner {
             if (found == null) return null; // untouched or unrelated text, keep watching
             String learned = null;
             for (String[] p : found) {
+                if (!worthKeeping(p[0], p[1])) continue;
                 save(c, p[0], p[1]);
                 if (!p[1].equals(p[1].toLowerCase(Locale.ROOT)) || p[1].matches(".*\\d.*")) Prefs.addWord(c, p[1]);
                 learned = "Learned: " + p[0] + " \u2192 " + p[1];
@@ -100,10 +101,23 @@ final class Learner {
         return out;
     }
 
+    /**
+     * "tesla" to "Tesla" is a fix for next time. "The" to "the", "well" to "we'll" or "there" to "their" was right
+     * for one sentence only, and would spoil the next ones.
+     */
+    static boolean worthKeeping(String from, String to) {
+        Brain b = Typist.brain;
+        if (b == null) return true;
+        if (!b.ordinary(from)) return true;
+        String[] w = to.split("\\s+");
+        if (w.length > 1 && Character.isUpperCase(w[w.length - 1].charAt(0))) return true; // Gold Coast
+        return !b.ordinary(to) && !norm(from).equals(norm(to)); // a name that was heard as an ordinary word
+    }
+
     /** Hard-applies only the safe fixes: same letters, different capitals or spacing. */
     static String apply(Context c, String text) {
         for (String[] p : pairs(c)) {
-            if (!norm(p[0]).equals(norm(p[1]))) continue;
+            if (!norm(p[0]).equals(norm(p[1])) || !worthKeeping(p[0], p[1])) continue;
             try {
                 text = Pattern.compile("(?iu)(?<![\\p{L}\\p{N}_])" + Pattern.quote(p[0]) + "(?![\\p{L}\\p{N}_])")
                         .matcher(text).replaceAll(Matcher.quoteReplacement(p[1]));
@@ -111,6 +125,13 @@ final class Learner {
             }
         }
         return text;
+    }
+
+    /** A past correction may matter for this text. */
+    static boolean touches(Context c, String text) {
+        String low = text.toLowerCase(Locale.ROOT);
+        for (String[] p : pairs(c)) if (low.contains(p[0].toLowerCase(Locale.ROOT))) return true;
+        return false;
     }
 
     /** Hint for the AI rewrite so it applies past corrections when the same word is meant. */

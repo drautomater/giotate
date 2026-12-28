@@ -54,7 +54,6 @@ final class LetterPanel extends LinearLayout {
             + "\uD83D\uDC76 \uD83D\uDC68 \uD83D\uDC69 \uD83D\uDC74 \uD83D\uDC75 \uD83D\uDC36 \uD83D\uDC31 \u26BD "
             + "\uD83D\uDC40 \uD83D\uDE4B \uD83E\uDD37 \uD83E\uDD26 \uD83D\uDE08 \uD83D\uDCA9 \uD83C\uDDE6\uD83C\uDDFA \uD83C\uDDEC\uD83C\uDDF7";
 
-    private static final int HOLD_MS = 320;
 
     // the look of the keys
     static final int BACK = 0xFF1B1E29;
@@ -106,7 +105,7 @@ final class LetterPanel extends LinearLayout {
 
         ImageView paste = ime.iconKey(R.drawable.ic_paste, 0, "Paste");
         paste.setOnClickListener(v -> post(() -> open(page == PASTE ? LETTERS : PASTE)));
-        LinearLayout bar = new LinearLayout(c);
+        bar = new LinearLayout(c);
         if (wide) { // no room for a row of tools
             ImageView mic = ime.iconKey(R.drawable.ic_mic, 0, "Talk");
             mic.setColorFilter(DictateIME.GREEN);
@@ -114,7 +113,7 @@ final class LetterPanel extends LinearLayout {
             mic.setOnLongClickListener(v -> { ime.toVoice(); return true; });
             bar.addView(mic, new LayoutParams(ime.dp(48), -1));
         } else {
-            addView(tools(paste), new LayoutParams(-1, toolHeight));
+            addView(tools = tools(paste), new LayoutParams(-1, toolHeight));
         }
         bar.setBackgroundColor(WORDS);
         words = new LinearLayout(c);
@@ -147,6 +146,9 @@ final class LetterPanel extends LinearLayout {
         keys.setOrientation(VERTICAL);
         addView(keys, new LayoutParams(-1, 0, 1));
     }
+
+    private final LinearLayout bar;
+    private View tools;
 
     /** The row on top: talking first, then the other things that are not letters. */
     private View tools(ImageView paste) {
@@ -206,8 +208,11 @@ final class LetterPanel extends LinearLayout {
     /** A new text box, or the cursor's surroundings changed for some other reason than typing here. */
     void begin() {
         drop();
+        tintEnter();
         typist.begin();
         Typist.load(ime, typist::refresh);
+        ui.removeCallbacks(lateShift);
+        ui.postDelayed(lateShift, 220);
         follow = true;
     }
 
@@ -242,7 +247,7 @@ final class LetterPanel extends LinearLayout {
             small.setTextSize(ime.dp(wide ? 9 : 12));
             small.setTextAlign(Paint.Align.CENTER);
             icon = !ch.equals(",") ? null : getResources().getDrawable(R.drawable.ic_mic, null).mutate();
-            if (icon != null) icon.setTint(FAINT);
+            if (icon != null) icon.setTint(DictateIME.GREEN);
             setOnClickListener(v -> commit(this, midX(this), midY(this))); // used by screen readers
             setOnTouchListener((v, e) -> touch(this, e, 0));
         }
@@ -270,16 +275,16 @@ final class LetterPanel extends LinearLayout {
 
     private void skin(View v, int color) {
         android.graphics.drawable.StateListDrawable d = new android.graphics.drawable.StateListDrawable();
-        d.addState(new int[]{android.R.attr.state_pressed}, face(0xFF6A6B75));
-        d.addState(new int[0], face(color));
+        d.addState(new int[]{android.R.attr.state_pressed}, face(0xFF55565F, DictateIME.GREEN));
+        d.addState(new int[0], face(color, LINE));
         v.setBackground(d);
     }
 
-    private android.graphics.drawable.Drawable face(int color) {
+    private android.graphics.drawable.Drawable face(int color, int edge) {
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(ime.dp(6));
-        g.setStroke(ime.dp(1), LINE);
+        g.setStroke(ime.dp(1), edge);
         return g;
     }
 
@@ -292,7 +297,9 @@ final class LetterPanel extends LinearLayout {
         map = null;
         keys.removeAllViews();
         if (which == EMOJI) buildEmoji(); else if (which == PASTE) buildPaste(); else buildRows(which);
-        buildBottom(which);
+        bar.setVisibility(which == PASTE ? GONE : VISIBLE);
+        if (tools != null) tools.setVisibility(which == PASTE ? GONE : VISIBLE);
+        if (which != PASTE) buildBottom(which); // pasting has the whole space to itself
     }
 
     private void buildRows(int which) {
@@ -359,7 +366,8 @@ final class LetterPanel extends LinearLayout {
         smile.setOnClickListener(v -> post(() -> open(page == EMOJI ? LETTERS : EMOJI)));
         add(row, smile, 1);
         add(row, new Key(",", "", ""), 1);
-        TextView space = ime.textKey(two ? name(greek) : "GIOTATE", 12, 0xFFB9BBC4);
+        TextView space = ime.textKey("GIOTATE", 12, 0xFFB9BBC4);
+        if (two) space.setText(name(greek));
         skin(space, KEY);
         space.setContentDescription("Space");
         space.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
@@ -371,15 +379,30 @@ final class LetterPanel extends LinearLayout {
         });
         else ime.spaceBar(space, tap);
         add(row, space, 4.45f);
-        if (which == EMOJI || which == PASTE) add(row, backKey(), 1.1f);
+        if (which == EMOJI) add(row, backKey(), 1.1f);
         else add(row, new Key(".", greek && which == LETTERS ? "!,.;" : "!,.?", greek && which == LETTERS ? ",;!" : ",!?"), 1);
         ImageView enter = ime.iconKey(R.drawable.ic_enter, 0, "Enter");
+        enterKey = enter;
+        tintEnter();
         ime.onPress(enter, () -> { typist.enter(); afterEdit(); });
         add(row, enter, 1.35f);
     }
 
+    private ImageView enterKey;
+
+    /** Green where it sends or searches, plain where it starts a new line. */
+    private void tintEnter() {
+        if (enterKey != null) enterKey.setColorFilter(ime.enterSends() ? DictateIME.GREEN : DictateIME.LIGHT);
+    }
+
     /** On the space bar, with arrows to say that it slides. */
-    private static String name(boolean greek) { return "\u2039   " + (greek ? "\u0395\u03BB\u03BB\u03B7\u03BD\u03B9\u03BA\u03AC" : "English") + "   \u203A"; }
+    private static CharSequence name(boolean greek) {
+        android.text.SpannableString s = new android.text.SpannableString("\u2039   " + (greek ? "\u0395\u03BB\u03BB\u03B7\u03BD\u03B9\u03BA\u03AC" : "English") + "   \u203A");
+        int n = s.length();
+        s.setSpan(new android.text.style.ForegroundColorSpan(DictateIME.GREEN), 0, 1, 0);
+        s.setSpan(new android.text.style.ForegroundColorSpan(DictateIME.GREEN), n - 1, n, 0);
+        return s;
+    }
 
     private void buildEmoji() {
         ScrollView scroll = new ScrollView(getContext());
@@ -418,7 +441,11 @@ final class LetterPanel extends LinearLayout {
         LinearLayout list = new LinearLayout(getContext());
         list.setOrientation(VERTICAL);
         list.setPadding(ime.dp(4), 0, ime.dp(4), 0);
-        int top = 0;
+        LinearLayout head = new LinearLayout(getContext());
+        ImageView back = ime.iconKey(R.drawable.ic_arrow_back, 0, "Back");
+        back.setOnClickListener(v -> post(() -> { if (fromTalk) ime.toVoice(); else open(LETTERS); }));
+        head.addView(back, new LayoutParams(ime.dp(52), -1));
+        keys.addView(head, new LayoutParams(-1, ime.dp(wide ? 38 : 46)));
         android.app.KeyguardManager lock = (android.app.KeyguardManager) ime.getSystemService(Context.KEYGUARD_SERVICE);
         if (lock != null && lock.isDeviceLocked()) { // anyone can pull up a keyboard on a locked phone
             list.addView(line("Unlock your phone to see saved messages and copied text"));
@@ -429,10 +456,9 @@ final class LetterPanel extends LinearLayout {
             boolean mine = Prefs.sp(ime).getBoolean("paste_saved", false) ? !saved.isEmpty() || clips.isEmpty()
                     : clips.isEmpty() && !saved.isEmpty();
             if (tab != 0) mine = tab == 2;
-            LinearLayout tabs = new LinearLayout(getContext());
-            tabs.addView(tab("Copied", 1, !mine), new LayoutParams(0, -1, 1));
-            tabs.addView(tab("Saved messages", 2, mine), new LayoutParams(0, -1, 1));
-            keys.addView(tabs, new LayoutParams(-1, top = ime.dp(34)));
+            head.addView(tab("Copied", 1, !mine), new LayoutParams(0, -1, 1));
+            head.addView(tab("Saved messages", 2, mine), new LayoutParams(0, -1, 1.3f));
+            head.addView(new View(getContext()), new LayoutParams(ime.dp(20), -1));
             if (mine) {
                 for (Saved s : saved) {
                     TextView t = item(s.text);
@@ -454,7 +480,7 @@ final class LetterPanel extends LinearLayout {
             }
         }
         scroll.addView(list);
-        keys.addView(scroll, new LayoutParams(-1, tallRow * 3 - top));
+        keys.addView(scroll, new LayoutParams(-1, 0, 1));
     }
 
     private TextView tab(String name, int which, boolean on) {
@@ -471,11 +497,14 @@ final class LetterPanel extends LinearLayout {
 
     private View clipRow(Clips k) {
         LinearLayout row = new LinearLayout(getContext());
-        row.addView(item(k.text), new LayoutParams(0, -1, 1));
+        row.setBackground(face(KEY, LINE));
+        TextView text = item(k.text);
+        ime.flat(text);
+        row.addView(text, new LayoutParams(0, -1, 1));
         ImageView pin = ime.iconKey(R.drawable.ic_pin, 0, k.pinned ? "Unpin" : "Keep this one");
         pin.setColorFilter(k.pinned ? DictateIME.GREEN : 0xFF6F7A88);
         pin.setOnClickListener(v -> post(() -> {
-            if (!Clips.pin(ime, k)) note("That's the most you can pin. Unpin one first");
+            if (!Clips.pin(ime, k)) android.widget.Toast.makeText(ime, "That's the most you can pin. Unpin one first", android.widget.Toast.LENGTH_SHORT).show();
             again();
         }));
         row.addView(pin, new LayoutParams(ime.dp(44), -1));
@@ -501,6 +530,7 @@ final class LetterPanel extends LinearLayout {
         t.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         t.setPadding(ime.dp(12), 0, ime.dp(12), 0);
         t.setText(flat(text));
+        skin(t, KEY);
         t.setOnClickListener(v -> post(() -> paste(text)));
         return t;
     }
@@ -578,11 +608,28 @@ final class LetterPanel extends LinearLayout {
     }
 
     // ---------- fingers ----------
+    private float nudgeX, nudgeY; // for the touch going on now
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         // a second finger comes down before the first is up: the first letter was meant to come first
-        if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && held != null) finish();
-        return super.dispatchTouchEvent(e);
+        if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) {
+            if (held != null) finish();
+            ime.spaceFirst();
+        }
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            // thumbs land a little off, always the same way: move the touch to where it was aimed
+            Brain b = Typist.brain;
+            measure();
+            boolean aim = page == LETTERS && b != null && unit > 1 && e.getY() > keys.getTop() + ime.dp(6);
+            nudgeX = aim ? Math.max(-0.15f, Math.min(0.15f, -b.leanX)) * unit : 0;
+            nudgeY = aim ? Math.max(-0.3f, Math.min(0.3f, -b.leanY)) * unit : 0;
+        }
+        if (nudgeX == 0 && nudgeY == 0) return super.dispatchTouchEvent(e);
+        e.offsetLocation(nudgeX, nudgeY);
+        boolean used = super.dispatchTouchEvent(e);
+        e.offsetLocation(-nudgeX, -nudgeY);
+        return used;
     }
 
     private float midX(View k) { return k.getLeft() + k.getWidth() / 2f; }
@@ -604,7 +651,8 @@ final class LetterPanel extends LinearLayout {
             k.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             note(noteStays ? note.getText().toString() : null);
             if (k.isLetter && !ime.isPrivateField()) bubble(k);
-            ui.postDelayed(holding, HOLD_MS);
+            ui.postDelayed(holding, Prefs.hold(ime));
+            downAt = e.getEventTime();
         } else if (a == MotionEvent.ACTION_MOVE) {
             if (held != k) return true;
             if (over.choices != null) {
@@ -620,6 +668,9 @@ final class LetterPanel extends LinearLayout {
             for (int h = 0; h < e.getHistorySize(); h++) moved(ox + e.getHistoricalX(h), oy + e.getHistoricalY(h));
             moved(ox + e.getX(), oy + e.getY());
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
+            upAt = e.getEventTime();
+            endX = ox + e.getX(p);
+            endY = oy + e.getY(p);
             if (held == k) finish(); else k.setPressed(false);
         } else if (a == MotionEvent.ACTION_CANCEL) {
             drop();
@@ -664,12 +715,14 @@ final class LetterPanel extends LinearLayout {
         over.clear();
         if (choice != null) {
             char c = choice.charAt(0);
-            if (Character.isLetter(c)) typist.letter(choice, downX / unit, downY / unit); else typist.symbol(choice);
+            if (Character.isLetter(c)) typist.letter(choice, (downX - nudgeX) / unit, (downY - nudgeY) / unit); else typist.symbol(choice);
             if (shift == 1) shift = 0;
             afterEdit();
         } else if (swiping) {
             swiping = false;
-            typist.swipe(path, points, greek, shift);
+            // a quick tap that slipped a little is still a tap
+            boolean slipped = upAt - downAt < 130 && Math.hypot(endX - downX, endY - downY) < unit * 1.3f;
+            if (slipped || !typist.swipe(path, points, greek, shift)) { commit(k, downX, downY); return; }
             if (shift == 1) shift = 0;
             afterEdit();
         } else {
@@ -688,7 +741,7 @@ final class LetterPanel extends LinearLayout {
 
     private void commit(Key k, float x, float y) {
         if (k.isLetter) {
-            typist.letter(shift > 0 ? k.ch.toUpperCase(Locale.ROOT) : k.ch, x / unit, y / unit);
+            typist.letter(shift > 0 ? k.ch.toUpperCase(Locale.ROOT) : k.ch, (x - nudgeX) / unit, (y - nudgeY) / unit);
             if (shift == 1) shift = 0;
             showShift();
         } else {
@@ -711,6 +764,12 @@ final class LetterPanel extends LinearLayout {
         Rect r = place(k);
         over.bubble(k.getText().toString(), r.exactCenterX(), r.top, r.width(), r.height());
     }
+
+    private long downAt, upAt;
+    private float endX, endY;
+
+    /** A finger is on a key. */
+    boolean touched() { return held != null; }
 
     private int startChoice;
     private float choicesFrom; // where the finger was when they opened
@@ -791,6 +850,7 @@ final class LetterPanel extends LinearLayout {
     void note(String msg) { note(msg, false); }
 
     void note(String msg, boolean stays) {
+        if (msg == null && note.getVisibility() == GONE) return;
         ui.removeCallbacks(noteOff);
         noteStays = msg != null && (stays || noteStays && note.getText().toString().equals(msg));
         note.setText(msg == null ? "" : msg);
@@ -813,8 +873,15 @@ final class LetterPanel extends LinearLayout {
     /** The cursor or the text moved. */
     void moved() {
         autoShift();
+        ui.removeCallbacks(lateShift);
+        ui.postDelayed(lateShift, 220);
         typist.refresh();
     }
+
+    /** Once more when things are quiet: some apps empty their box or move the cursor a moment later. */
+    private final Runnable lateShift = () -> {
+        if (isShown() && held == null && System.currentTimeMillis() - shiftAt > 600) autoShift();
+    };
 
     /** Capital at the start of a sentence, where the text box asks for it. */
     void autoShift() {

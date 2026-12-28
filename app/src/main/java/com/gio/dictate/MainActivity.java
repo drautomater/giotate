@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
                 + "The message goes to Groq only if you tap it."));
         beh.addView(toggle("Show my words while I talk", Prefs.LIVE, Prefs.live(this)));
         beh.addView(caption("A rough preview. The final text is still made from the whole recording. "
-                + "Uses extra Groq requests, up to 40 a day."));
+                + "Uses up to 40 extra Groq requests a day, out of about 100 on a free key."));
         beh.addView(toggle("Match the app (chat or email)", Prefs.APP_TONE, sp.getBoolean(Prefs.APP_TONE, true)));
         beh.addView(toggle("Tidy up every dictation", Prefs.POLISH, sp.getBoolean(Prefs.POLISH, true)));
         if (Prefs.greek(this)) {
@@ -190,11 +190,35 @@ public class MainActivity extends Activity {
                 + "yours back, and it won't change that word again."));
         typ.addView(toggle("Swipe across the letters to type", Prefs.SWIPE, sp.getBoolean(Prefs.SWIPE, true)));
         typ.addView(toggle("Show a row of numbers", Prefs.NUMBERS, sp.getBoolean(Prefs.NUMBERS, true)));
+        final TextView holdLabel = caption("");
+        android.widget.SeekBar hold = new android.widget.SeekBar(this);
+        hold.setMax((Prefs.MAX_HOLD - Prefs.MIN_HOLD) / 20);
+        hold.setProgress((Prefs.hold(this) - Prefs.MIN_HOLD) / 20);
+        hold.setContentDescription("How long to hold a key");
+        hold.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        hold.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        final Runnable say = () -> holdLabel.setText("How long to hold a key for its sign, or the comma to talk: "
+                + String.format(java.util.Locale.ROOT, "%.2f", Prefs.hold(this) / 1000f) + " seconds. Left is quicker. If signs pop up when you only "
+                + "meant to tap, move it right.");
+        hold.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b, int at, boolean user) {
+                if (user) Prefs.sp(MainActivity.this).edit().putInt(Prefs.HOLD, Prefs.MIN_HOLD + at * 20).apply();
+                say.run();
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) { }
+        });
+        say.run();
+        typ.addView(holdLabel);
+        typ.addView(hold);
         typ.addView(toggle("I also speak and type Greek", Prefs.GREEK, Prefs.greek(this)));
         typ.addView(caption("Slide along the space bar to change between English and Greek letters. It also tells apart English and Greek when you talk."));
         typ.addView(toggle("Open on the letters instead of Talk", Prefs.LETTERS_FIRST, sp.getBoolean(Prefs.LETTERS_FIRST, false)));
         typ.addView(caption("Typing works without internet. It learns your words from what you type and dictate, and "
                 + "keeps them on this phone. Hold a suggestion to remove it."));
+        TextView mine = button("See the words it learned", false);
+        mine.setOnClickListener(v -> Typist.load(this, () -> runOnUiThread(this::showLearned)));
+        typ.addView(mine);
         TextView forget = button("Forget the words it learned", false);
         forget.setOnClickListener(v -> {
             Typist.forgetAll(this);
@@ -422,7 +446,25 @@ public class MainActivity extends Activity {
         });
         c.addView(paste);
         c.addView(keyStatus);
+        String left = sp.getString("left", "");
+        if (!left.isEmpty()) c.addView(caption("Groq requests left, as of " + android.text.format.DateFormat.format("d MMM, h:mm a",
+                sp.getLong("left_at", 0)) + (shared ? ". Everyone on the team's key shares these:\n" : ":\n") + left));
         return holder;
+    }
+
+    private void showLearned() {
+        final Brain b = Typist.brain;
+        if (b == null || isFinishing()) return;
+        final java.util.List<String> all = b.learned();
+        android.app.AlertDialog.Builder box = new android.app.AlertDialog.Builder(this).setPositiveButton("Close", null);
+        if (all.isEmpty()) box.setTitle("Nothing yet").setMessage("Names are learned the first time you type them in a sentence, "
+                + "and other new words the second time.");
+        else box.setTitle("Tap a word to remove it").setItems(all.toArray(new String[0]), (x, i) -> {
+            b.mine.forget(all.get(i));
+            Typist.save(this, r -> new Thread(r).start());
+            showLearned();
+        });
+        box.show();
     }
 
     private void testKey() {

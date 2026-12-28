@@ -53,6 +53,8 @@ final class Brain {
         final List<String> words = new ArrayList<>();
         /** What the typed word should become when it is finished, or null to leave it alone. */
         String fix;
+        /** Nothing in the lists is even close: most likely a name or a word of their own. */
+        boolean alone = true;
         /** The typed letters are a word already. */
         boolean known;
     }
@@ -86,6 +88,18 @@ final class Brain {
             out[k] = text.subSequence(i, end).toString().toLowerCase(Locale.ROOT).replace('\u2019', '\'');
         }
         return out;
+    }
+
+    /** Every word here is an everyday word, written the everyday way. "tesla" is not, "the" and "The" are. */
+    boolean ordinary(String phrase) {
+        for (String w : phrase.trim().split("\\s+"))
+            if (Math.max(english.known(w), english.known(w.toLowerCase(Locale.ROOT))) == 0) return false;
+        return true;
+    }
+
+    /** An everyday word, or a slip of the finger away from one. */
+    boolean meansWord(String w) {
+        return !Words.isGreek(w) && (ordinary(w) || look(w, null, null, new String[]{null, null}, false).fix != null);
     }
 
     static boolean inWord(char c) { return Character.isLetterOrDigit(c) || c == '\'' || c == '\u2019'; }
@@ -176,12 +190,13 @@ final class Brain {
         };
         final HashMap<String, Float> likely = expected(before, el);
         final HashMap<String, Word> found = new HashMap<>();
-        final float limit = plain.length() < 3 ? 3.6f : plain.length() < 5 ? 5.5f : plain.length() < 7 ? 8.5f : 10.5f;
+        final float limit = plain.length() < 3 ? 3.6f : plain.length() < 5 ? 6.3f : plain.length() < 7 ? 8.5f : 10.5f;
         gather(base, plain, cost, limit, likely, found);
         Words own = mine.list(el);
         gather(own, plain, cost, limit, likely, found);
 
         List<Word> all = new ArrayList<>(found.values());
+        for (Word w : all) if (w.whole && w.spent < CAP + 1.5f) a.alone = false;
         Collections.sort(all, (p, q) -> Float.compare(q.score, p.score));
 
         // what it should turn into on space
@@ -222,6 +237,13 @@ final class Brain {
             String two = a.fix != null && found.size() > 0 && all.get(0).whole && Words.plain(a.fix).equals(plain) ? null
                     : split(plain, el, likely);
             if (two != null && (a.fix == null || splitScore > bestWhole(all) + 1)) a.fix = dress(two, typed, false);
+        }
+        // a letter that is no word by itself, right next to one that is: "s little", "j think"
+        if (!whole && !el && typed.length() == 1 && Character.isLowerCase(typed.charAt(0)) && mine.count(typed) < Mine.REAL) {
+            String one = "sqwz".contains(typed) ? "a" : "jo".contains(typed) ? "I" : null;
+            boolean spelling = before[0] != null && before[0].length() == 1 && !"^".equals(before[0]) && !"ai".contains(before[0].toLowerCase(Locale.ROOT));
+            if ("I".equals(one) && likely.get("I") == null) one = null; // only where I does come next
+            if (one != null && !spelling && !"'s".equals(before[0])) { a.fix = one; a.known = false; }
         }
         String apart = whole || mine.count(typed.toLowerCase(Locale.ROOT)) >= Mine.REAL ? null : APART.get(plain);
         if (apart != null) { a.fix = dress(apart, typed, shouting); a.known = false; }
@@ -416,6 +438,8 @@ final class Brain {
     }
 
     // ---------- learning ----------
+    List<String> learned() { return mine.learned(english, greek); }
+
     /** Learns a finished word in the form it has in the middle of a sentence. */
     void learn(String[] before, String word, int times) {
         word = word.replace('\u2019', '\'');

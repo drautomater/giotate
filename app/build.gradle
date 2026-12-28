@@ -6,8 +6,8 @@ android {
         applicationId 'com.gio.dictate'
         minSdk 26
         targetSdk 34
-        versionCode 23
-        versionName '1.22'
+        versionCode 27
+        versionName '1.26'
     }
     signingConfigs {
         release {

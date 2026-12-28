@@ -11,7 +11,7 @@ import android.view.View;
 
 /** Drawn over the keys: the letter under the finger, the choices while holding a key, and the swipe line. */
 final class Overlay extends View {
-    private static final int BUBBLE = 0xFF3A3A41, CHOSEN = 0xFF1B1E29, EDGE = 0xFF0E1016, LIGHT = 0xFFFFFFFF;
+    private static final int BUBBLE = 0xFF3A3A41, CHOSEN = 0xFF1B1E29, EDGE = 0xFF0E1016, LIGHT = 0xFFFFFFFF, GREEN = 0xFF2FBF71;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), ink = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF box = new RectF();
     private final Path trail = new Path();
@@ -134,7 +134,7 @@ final class Overlay extends View {
                     box.set(x - cell / 2, top, x + cell / 2, top + tall);
                     c.drawRoundRect(box, r, r, fill);
                 }
-                word(c, choices[i], x, top + tall * (wide ? 0.36f : 0.5f), wide ? 30 : 22, LIGHT);
+                word(c, choices[i], x, top + tall * (wide ? 0.36f : 0.5f), wide ? 30 : 22, i == chosen ? GREEN : LIGHT);
             }
         }
     }
