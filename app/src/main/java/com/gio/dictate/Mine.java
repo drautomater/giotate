@@ -22,6 +22,13 @@ final class Mine {
     private final HashSet<String> never = new HashSet<>();
     private final HashSet<String> given = new HashSet<>(); // from the dictionary in settings
     private int pairs;
+    private static final int MAX_FIXES = 500;
+    /** How often the same word has to be typed over by hand before it is put right without asking. */
+    private static final int SURE = 2;
+    /** Mistyped, then what was typed over it and how often. Oldest first. */
+    private final java.util.LinkedHashMap<String, String[]> fixes = new java.util.LinkedHashMap<>();
+    /** "wanted rejected": this word was chosen over that one after a swipe. Oldest first. */
+    private final java.util.LinkedHashSet<String> swipes = new java.util.LinkedHashSet<>();
     private String givenFrom = "";
     private Words latin, greek; // built when needed
     boolean changed; // since it was last saved
@@ -33,6 +40,8 @@ final class Mine {
                 if (p.length == 3 && p[0].equals("w")) words.put(p[1], Integer.parseInt(p[2]));
                 else if (p.length == 2 && p[0].equals("x")) never.add(p[1]);
                 else if (p.length == 4 && p[0].equals("n")) follow(p[1], p[2], Integer.parseInt(p[3]));
+                else if (p.length == 4 && p[0].equals("f")) fixes.put(p[1], new String[]{p[2], String.valueOf(Integer.parseInt(p[3]))});
+                else if (p.length == 2 && p[0].equals("s")) swipes.add(p[1]);
             } catch (NumberFormatException ignored) {
             }
         }
@@ -47,6 +56,9 @@ final class Mine {
         for (Map.Entry<String, HashMap<String, Integer>> e : after.entrySet())
             for (Map.Entry<String, Integer> n : e.getValue().entrySet())
                 b.append("n\t").append(e.getKey()).append('\t').append(n.getKey()).append('\t').append(n.getValue()).append('\n');
+        for (Map.Entry<String, String[]> e : fixes.entrySet())
+            b.append("f\t").append(e.getKey()).append('\t').append(e.getValue()[0]).append('\t').append(e.getValue()[1]).append('\n');
+        for (String s : swipes) b.append("s\t").append(s).append('\n');
         changed = false;
         return b.toString();
     }
@@ -55,6 +67,8 @@ final class Mine {
         words.clear();
         after.clear();
         never.clear();
+        fixes.clear();
+        swipes.clear();
         pairs = 0;
         latin = greek = null;
         changed = true;
@@ -105,7 +119,11 @@ final class Mine {
         latin = greek = null;
     }
 
+    static final String ARROW = " \u2192 ";
+
     void forget(String word) {
+        int arrow = word.indexOf(ARROW);
+        if (arrow > 0) { unfix(word.substring(0, arrow)); return; }
         words.remove(word);
         words.remove(word.toLowerCase(Locale.ROOT));
         never.add(word);
@@ -117,6 +135,42 @@ final class Mine {
         changed = true;
         latin = greek = null;
     }
+
+    private static String low(String w) { return w.toLowerCase(Locale.ROOT); }
+
+    /** The user deleted what came out and typed something else in its place. */
+    void typedOver(String wrong, String right) {
+        wrong = low(wrong);
+        if (!isWord(wrong) || !isWord(right) || wrong.equals(low(right))) return;
+        unfix(low(right)); // never two fixes that undo each other
+        for (int i = 0; i < REAL / 2; i++) unlearn(wrong); // it was a slip, not a new word
+        String[] had = fixes.remove(wrong);
+        int n = had != null && low(had[0]).equals(low(right)) ? Integer.parseInt(had[1]) + 1 : 1;
+        fixes.put(wrong, new String[]{right, String.valueOf(n)});
+        if (fixes.size() > MAX_FIXES) fixes.remove(fixes.keySet().iterator().next());
+        changed = true;
+    }
+
+    /** What this person always means by it, or null. */
+    String fixFor(String typed) {
+        String[] f = fixes.get(low(typed));
+        return f != null && Integer.parseInt(f[1]) >= SURE ? f[0] : null;
+    }
+
+    void unfix(String wrong) { if (fixes.remove(low(wrong)) != null) changed = true; }
+
+    void chose(String wanted, String rejected) {
+        wanted = low(wanted);
+        rejected = low(rejected);
+        if (wanted.equals(rejected) || !isWord(wanted) || !isWord(rejected)) return;
+        swipes.remove(rejected + " " + wanted); // the latest choice counts
+        swipes.remove(wanted + " " + rejected);
+        swipes.add(wanted + " " + rejected);
+        if (swipes.size() > MAX_FIXES) swipes.remove(swipes.iterator().next());
+        changed = true;
+    }
+
+    boolean prefers(String wanted, String over) { return swipes.contains(low(wanted) + " " + low(over)); }
 
     boolean unwanted(String word) { return !never.isEmpty() && never.contains(word); }
 
@@ -183,6 +237,7 @@ final class Mine {
             if (e.getValue() >= REAL && (b == null || b.known(e.getKey()) == 0)) all.add(e.getKey());
         }
         Collections.sort(all, String.CASE_INSENSITIVE_ORDER);
+        for (Map.Entry<String, String[]> e : fixes.entrySet()) if (fixFor(e.getKey()) != null) all.add(e.getKey() + ARROW + e.getValue()[0]);
         return all;
     }
 

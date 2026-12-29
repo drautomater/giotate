@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
         typ.addView(toggle("I also speak and type Greek", Prefs.GREEK, Prefs.greek(this)));
         typ.addView(caption("Slide along the space bar to change between English and Greek letters. It also tells apart English and Greek when you talk."));
         typ.addView(toggle("Open on the letters instead of Talk", Prefs.LETTERS_FIRST, sp.getBoolean(Prefs.LETTERS_FIRST, false)));
-        typ.addView(caption("Typing works without internet. It learns your words from what you type and dictate, and "
+        typ.addView(caption("Typing works without internet. It keeps learning from what you type, dictate and correct, and "
                 + "keeps them on this phone. Hold a suggestion to remove it."));
         TextView mine = button("See the words it learned", false);
         mine.setOnClickListener(v -> Typist.load(this, () -> runOnUiThread(this::showLearned)));

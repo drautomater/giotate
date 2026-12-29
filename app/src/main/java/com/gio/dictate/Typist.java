@@ -148,6 +148,8 @@ final class Typist {
 
     void begin() {
         startWord();
+        done = redo = null;
+        dropped = null;
         ownSpace = markLast = false;
         spaceAt = 0;
         fixedTo = swiped = kept = "";
@@ -315,6 +317,16 @@ final class Typist {
             br.landed(now, touches(), panel.keys());
         }
         if (now.equals(word) && word.equals(tapped)) now = Brain.sigma(word);
+        if (ime.mayRemember() && word.equals(tapped)) {
+            if (redo != null && redo[0].equals(rest)) {
+                if (near(redo[1], word) || near(redo[2], word)) {
+                    br.mine.typedOver(redo[1], now);
+                    if (!redo[2].equals(redo[1]) && !redo[2].equals(now)) br.mine.unlearn(redo[2]);
+                }
+                redo = null;
+            }
+            done = new String[]{rest, word, now};
+        }
         if (joined && !word.equals(kept)) now = " " + Brain.capital(now);
         if (!now.equals(word)) {
             ic.deleteSurroundingText(word.length(), 0);
@@ -341,6 +353,30 @@ final class Typist {
     }
 
     private long letterAt;
+    /** The last word finished: what was in front of it, as typed, as it came out. */
+    private String[] done, redo;
+    /** A swiped word that was just taken out again, and the other words that swipe could have been. */
+    private String dropped;
+    private List<String> droppedOthers;
+
+    /** Alike enough that one was meant where the other stands: a slip or two apart. */
+    private static boolean near(String a, String b) {
+        a = Words.plain(a);
+        b = Words.plain(b);
+        if (a.length() < 2 || b.length() < 2 || Math.abs(a.length() - b.length()) > 2) return false;
+        int[] row = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) row[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int diagonal = row[0];
+            row[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int above = row[j];
+                row[j] = Math.min(Math.min(above, row[j - 1]) + 1, diagonal + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1));
+                diagonal = above;
+            }
+        }
+        return row[b.length()] <= (Math.min(a.length(), b.length()) < 4 ? 1 : 2);
+    }
 
     /** Some apps answer with the text as it was a moment ago when someone types fast. */
     private boolean late(String all, String word) {
@@ -361,6 +397,11 @@ final class Typist {
         spaceAt = 0;
         InputConnection ic = ic();
         boolean done = false;
+        // the finger has gone back to the word just finished: what replaces it says what was meant
+        if (this.done != null) {
+            String b = behind(90), was = this.done[0] + this.done[2];
+            if (b.startsWith(was) && b.length() <= was.length() + 1) { redo = this.done; this.done = null; }
+        }
         if (ic != null && !fixedTo.isEmpty() && behind(fixedTo.length()).equals(fixedTo)) {
             swap(ic, fixedTo.length(), 0, fixedFrom);
             tapped = kept = fixedFrom;
@@ -368,11 +409,17 @@ final class Typist {
             if (brain != null && ime.mayRemember()) {
                 brain.learn(Brain.before(before), fixedFrom, Mine.REAL); // they meant it
                 brain.mine.unlearn(fixedTo.trim());
+                brain.mine.unfix(fixedFrom);
+            }
+            redo = null; // taking a correction back is a lesson already
+            if (brain != null) {
             }
             done = true;
         } else if (ic != null && !swiped.isEmpty() && behind(swiped.length()).equals(swiped)) {
             ic.deleteSurroundingText(swiped.length(), 0);
             if (brain != null) brain.mine.unlearn(swipedWord);
+            dropped = swipedWord;
+            droppedOthers = others;
             startWord();
             done = true;
         }
@@ -410,6 +457,11 @@ final class Typist {
         if (capital == 2) for (int i = 0; i < words.size(); i++) words.set(i, words.get(i).toUpperCase(Locale.ROOT));
         moveOn();
         startWord();
+        // a word chosen over another after an earlier swipe goes in front of it from then on
+        for (int i = 1; i < words.size(); i++) if (br.mine.prefers(words.get(i), words.get(0))) { words.add(0, words.remove(i)); break; }
+        // swiped again where the last one was deleted: that one was wrong and this one is what was meant
+        if (dropped != null && !words.isEmpty() && ime.mayRemember() && droppedOthers.contains(words.get(0))) br.mine.chose(words.get(0), dropped);
+        dropped = null;
         if (!words.isEmpty()) {
             String next = ahead(1);
             boolean room = next.isEmpty() || Brain.inWord(next.charAt(0));
@@ -437,6 +489,7 @@ final class Typist {
         if (!swiped.isEmpty() && all.endsWith(swiped)) {
             back = swiped.length();
             if (br != null) br.mine.unlearn(swipedWord);
+            if (br != null && ime.mayRemember()) br.mine.chose(word, swipedWord);
         } else {
             String h = head(all), t = tail(on);
             back = h.length();

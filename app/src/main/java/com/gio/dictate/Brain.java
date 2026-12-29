@@ -247,6 +247,9 @@ final class Brain {
         }
         String apart = whole || mine.count(typed.toLowerCase(Locale.ROOT)) >= Mine.REAL ? null : APART.get(plain);
         if (apart != null) { a.fix = dress(apart, typed, shouting); a.known = false; }
+        // what they have typed over by hand before beats any guess, unless what they typed is a word
+        String theirs = whole || knownAs > 0 || mine.known(sigma(typed)) ? null : mine.fixFor(typed);
+        if (theirs != null) { a.fix = dress(theirs, typed, shouting); a.known = false; }
         String asIs = sigma(typed);
         if (asIs.equals(a.fix)) a.fix = null;
         if (a.fix != null) add(a.words, a.fix);
