@@ -23,6 +23,10 @@ final class Prefs {
     static final String REPLY = "smart_reply";
     static final String AUTO_FIX = "auto_fix";
     static final String NUMBERS = "number_row";
+    static final String SPLIT = "split_keys";
+    static final String PAUSE_MUSIC = "pause_music";
+    static final String HEIGHT = "keys_height", WIDTH = "keys_width"; // in percent of the usual size
+    static final int MIN_HEIGHT = 80, MAX_HEIGHT = 140, MIN_WIDTH = 60, MAX_WIDTH = 100;
     static final String HOLD = "hold_ms";
     static final int DEF_HOLD = 260, MIN_HOLD = 120, MAX_HOLD = 600;
     static final String SWIPE = "swipe_typing";
@@ -120,6 +124,13 @@ final class Prefs {
     }
 
     /** How long a key is held before it does its other job, in milliseconds. */
+    /** A big screen, such as an unfolded phone, remembers its own size. */
+    static boolean bigScreen(Context c) { return c.getResources().getConfiguration().smallestScreenWidthDp >= 520; }
+
+    static String sizeKey(Context c, String which) { return bigScreen(c) ? which + "_big" : which; }
+
+    static int size(Context c, String which) { return sp(c).getInt(sizeKey(c, which), 100); }
+
     static int hold(Context c) { return sp(c).getInt(HOLD, DEF_HOLD); }
 
     static void addHistory(Context c, String text) {

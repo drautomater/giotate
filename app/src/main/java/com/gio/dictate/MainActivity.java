@@ -190,6 +190,11 @@ public class MainActivity extends Activity {
                 + "yours back, and it won't change that word again."));
         typ.addView(toggle("Swipe across the letters to type", Prefs.SWIPE, sp.getBoolean(Prefs.SWIPE, true)));
         typ.addView(toggle("Show a row of numbers", Prefs.NUMBERS, sp.getBoolean(Prefs.NUMBERS, true)));
+        typ.addView(toggle("Split the keyboard on a big or unfolded screen", Prefs.SPLIT, sp.getBoolean(Prefs.SPLIT, true)));
+        size(typ, "Keyboard height", Prefs.HEIGHT, Prefs.MIN_HEIGHT, Prefs.MAX_HEIGHT);
+        size(typ, "Keyboard width", Prefs.WIDTH, Prefs.MIN_WIDTH, Prefs.MAX_WIDTH);
+        typ.addView(caption("Folded and unfolded remember their own sizes: change them with the phone the way you want them for."));
+        typ.addView(toggle("Pause music and videos while I talk", Prefs.PAUSE_MUSIC, sp.getBoolean(Prefs.PAUSE_MUSIC, false)));
         final TextView holdLabel = caption("");
         android.widget.SeekBar hold = new android.widget.SeekBar(this);
         hold.setMax((Prefs.MAX_HOLD - Prefs.MIN_HOLD) / 20);
@@ -450,6 +455,28 @@ public class MainActivity extends Activity {
         if (!left.isEmpty()) c.addView(caption("Groq requests left, as of " + android.text.format.DateFormat.format("d MMM, h:mm a",
                 sp.getLong("left_at", 0)) + (shared ? ". Everyone on the team's key shares these:\n" : ":\n") + left));
         return holder;
+    }
+
+    private void size(LinearLayout into, String name, String which, int min, int max) {
+        final TextView label = caption("");
+        final android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax((max - min) / 5);
+        bar.setProgress((Prefs.size(this, which) - min) / 5);
+        bar.setContentDescription(name);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        final Runnable say = () -> label.setText(name + ": " + Prefs.size(this, which) + "%");
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b, int at, boolean user) {
+                if (user) Prefs.sp(MainActivity.this).edit().putInt(Prefs.sizeKey(MainActivity.this, which), min + at * 5).apply();
+                say.run();
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) { }
+        });
+        say.run();
+        into.addView(label);
+        into.addView(bar);
     }
 
     private void showLearned() {

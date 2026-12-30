@@ -81,6 +81,10 @@ public class DictateIME extends InputMethodService {
     private LinearLayout chips;
     private boolean lettersOpen;
     private boolean digits; // built with a row of numbers
+    private boolean split; // built with leave to split on a big screen
+    private int boxType; // the kind of text box last started in
+    private int inset; // room left at each side of a keyboard made narrower
+    private String sized = ""; // the size it was built at
     private long recStart;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -197,11 +201,13 @@ public class DictateIME extends InputMethodService {
     }
 
     private View buildView() {
-        boolean wide = getResources().getConfiguration().orientation
+        // a big screen, such as an unfolded phone, has the room of a tall one whichever way it is held
+        boolean big = Prefs.bigScreen(this);
+        boolean wide = !big && getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         int rowH = dp(wide ? 38 : 50);
         // big system text makes the banner taller. The keys have a fixed size, so theirs grows less.
-        float big = Math.max(1f, Math.min(1.5f, getResources().getConfiguration().fontScale));
+        float large = Math.max(1f, Math.min(1.5f, getResources().getConfiguration().fontScale));
         LinearLayout box = new LinearLayout(this);
         root = box;
         box.setOrientation(LinearLayout.VERTICAL);
@@ -217,14 +223,14 @@ public class DictateIME extends InputMethodService {
         wave = new WaveView(this);
         status = new TextView(this);
         status.setTextColor(TEXT);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13 * big);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13 * large);
         status.setGravity(Gravity.CENTER);
         status.setPadding(dp(10), 0, dp(10), 0);
         status.setMaxLines(2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setOnClickListener(v -> onBannerTap());
         wave.setOnClickListener(v -> onBannerTap());
-        int statusH = Math.round(dp(wide ? 20 : 36) * big), waveH = dp(wide ? 16 : 24);
+        int statusH = Math.round(dp(wide ? 20 : 36) * large), waveH = dp(wide ? 16 : 24);
         box.addView(status, new LinearLayout.LayoutParams(-1, statusH));
         if (wide) status.setMaxLines(1);
         box.addView(wave, new LinearLayout.LayoutParams(-1, waveH));
@@ -294,7 +300,12 @@ public class DictateIME extends InputMethodService {
         Overlay over = new Overlay(this);
         digits = Prefs.sp(this).getBoolean(Prefs.NUMBERS, true);
         int height = Math.max(statusH + waveH + rowH * 4, wide ? 0 : dp(digits ? 306 : 268));
-        letterPanel = new LetterPanel(this, this, over, height, wide, digits);
+        sized = size();
+        height = height * Prefs.size(this, Prefs.HEIGHT) / 100;
+        inset = getResources().getDisplayMetrics().widthPixels * (100 - Prefs.size(this, Prefs.WIDTH)) / 200;
+        box.setPadding(dp(4) + inset, dp(4), dp(4) + inset, dp(6));
+        split = Prefs.sp(this).getBoolean(Prefs.SPLIT, true);
+        letterPanel = new LetterPanel(this, this, over, height, wide, digits, big && split);
         box.addView(voice, new LinearLayout.LayoutParams(-1, height - statusH - waveH));
         box.addView(letterPanel, new LinearLayout.LayoutParams(-1, height));
         if (lettersOpen) showLetters(LetterPanel.LETTERS); else showVoice();
@@ -702,10 +713,18 @@ public class DictateIME extends InputMethodService {
         letterPanel.open(page);
     }
 
+    private String size() { return Prefs.size(this, Prefs.HEIGHT) + "x" + Prefs.size(this, Prefs.WIDTH); }
+
+    /** The button on the keyboard: two halves, or one piece. */
+    void splitTo(boolean on) {
+        split = on;
+        Prefs.sp(this).edit().putBoolean(Prefs.SPLIT, on).apply();
+    }
+
     /** The letters have their own background and use the full width. */
     private void paint(int color, int side) {
         root.setBackgroundColor(color);
-        root.setPadding(dp(side), dp(4), dp(side), dp(6));
+        root.setPadding(dp(side) + inset, dp(4), dp(side) + inset, dp(6));
         try {
             getWindow().getWindow().setNavigationBarColor(color);
         } catch (Throwable ignored) {
@@ -978,19 +997,25 @@ public class DictateIME extends InputMethodService {
         super.onStartInputView(info, restarting);
         ui.removeCallbacks(hiddenCheck);
         if (!restarting) places.clear(); // another text box
-        if (state == IDLE && status != null && digits != Prefs.sp(this).getBoolean(Prefs.NUMBERS, true))
+        if (state == IDLE && status != null && (digits != Prefs.sp(this).getBoolean(Prefs.NUMBERS, true)
+                || split != Prefs.sp(this).getBoolean(Prefs.SPLIT, true) || !sized.equals(size())))
             setInputView(onCreateInputView()); // changed in the settings
         Clips.look(this);
         hasSelection = info.initialSelStart != info.initialSelEnd;
         watchClipboard(true);
         if (state == REC && isPassword(info)) stopRecording(false);
         if (state != IDLE || status == null) return;
-        if (!restarting) {
+        int cls = info.inputType & InputType.TYPE_MASK_CLASS;
+        boolean numbers = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+                || cls == InputType.TYPE_CLASS_DATETIME;
+        // some screens turn the same box into a number box without starting over
+        boolean turned = numbers && info.inputType != boxType;
+        boxType = info.inputType;
+        if (!restarting || turned) {
             if (!lastStillThere()) forgetLast();
-            int cls = info.inputType & InputType.TYPE_MASK_CLASS;
-            if (isPassword(info)) showLetters(LetterPanel.LETTERS);
-            else if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
-                    || cls == InputType.TYPE_CLASS_DATETIME) showLetters(LetterPanel.NUMBERS);
+            // numbers first: a PIN is a password too, but it wants digits, not letters
+            if (numbers) showLetters(LetterPanel.NUMPAD);
+            else if (isPassword(info)) showLetters(LetterPanel.LETTERS);
             else if (Prefs.sp(this).getBoolean(Prefs.LETTERS_FIRST, false)) showLetters(LetterPanel.LETTERS);
             else showVoice();
         }
@@ -1238,13 +1263,13 @@ public class DictateIME extends InputMethodService {
         }
     }
 
-    /** Pauses music and podcasts while the mic is on, so they don't end up in the text. */
+    /** Music and videos play on while the mic is on, unless the user would rather they paused. */
     @SuppressWarnings("deprecation")
     private void quietMusic(boolean on) {
         try {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            if (on) am.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+            if (on) { if (Prefs.sp(this).getBoolean(Prefs.PAUSE_MUSIC, false)) am.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE); }
             else am.abandonAudioFocus(null);
         } catch (Throwable ignored) {
         }

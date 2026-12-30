@@ -26,7 +26,7 @@ import java.util.Locale;
 
 /** The full keyboard: letters in English and Greek with suggestions and swiping, numbers, symbols and emoji. */
 final class LetterPanel extends LinearLayout {
-    static final int LETTERS = 0, NUMBERS = 1, SYMBOLS = 2, EMOJI = 3, PASTE = 4;
+    static final int LETTERS = 0, NUMBERS = 1, SYMBOLS = 2, EMOJI = 3, PASTE = 4, NUMPAD = 5;
     private static final String[][] PAGES = {null,
             {"1234567890", "@#$_&-+()/", "*\"':;!?"},
             {"~`|^=<>[]", "{}%\\\u20AC\u00A3\u00B0\u2022", "\u00A9\u2026\u00BF\u00A1\u00D7\u00F7,"}};
@@ -78,8 +78,12 @@ final class LetterPanel extends LinearLayout {
     private int points;
     private final Runnable holding = this::openChoices;
 
-    LetterPanel(Context c, DictateIME ime, Overlay over, int height, boolean wide, boolean digits) {
+    private boolean split; // two halves, one under each thumb
+    private static final float GAP = 3; // between the halves, in keys
+
+    LetterPanel(Context c, DictateIME ime, Overlay over, int height, boolean wide, boolean digits, boolean split) {
         super(c);
+        this.split = split;
         this.ime = ime;
         this.over = over;
         this.wide = wide;
@@ -168,6 +172,20 @@ final class LetterPanel extends LinearLayout {
         row.addView(paste, new LayoutParams(0, -1, 1));
         ImageView gear = ime.iconKey(R.drawable.ic_gear, 0, "Settings");
         gear.setOnClickListener(v -> ime.openSettings());
+        if (Prefs.bigScreen(getContext())) {
+            final ImageView halves = ime.iconKey(split ? R.drawable.ic_join : R.drawable.ic_split, 0, split ? "Unsplit" : "Split");
+            halves.setOnClickListener(v -> post(() -> {
+                split = !split;
+                ime.splitTo(split);
+                halves.setImageResource(split ? R.drawable.ic_join : R.drawable.ic_split);
+                halves.setContentDescription(split ? "Unsplit" : "Split");
+                drop();
+                build(page);
+                autoShift();
+                typist.refresh();
+            }));
+            row.addView(halves, new LayoutParams(0, -1, 1));
+        }
         row.addView(gear, new LayoutParams(0, -1, 1));
         ImageView out = ime.globeKey();
         ime.flat(out);
@@ -286,10 +304,10 @@ final class LetterPanel extends LinearLayout {
         shiftKey = null;
         map = null;
         keys.removeAllViews();
-        if (which == EMOJI) buildEmoji(); else if (which == PASTE) buildPaste(); else buildRows(which);
+        if (which == EMOJI) buildEmoji(); else if (which == PASTE) buildPaste(); else if (which == NUMPAD) buildPad(); else buildRows(which);
         bar.setVisibility(which == PASTE ? GONE : VISIBLE);
         if (tools != null) tools.setVisibility(which == PASTE ? GONE : VISIBLE);
-        if (which != PASTE) buildBottom(which); // pasting has the whole space to itself
+        if (which != PASTE && which != NUMPAD) buildBottom(which); // those two have the whole space to themselves
     }
 
     private void buildRows(int which) {
@@ -301,6 +319,7 @@ final class LetterPanel extends LinearLayout {
                 TextView k = ime.textKey(d, 19, 0xFFB9BBC4);
                 skin(k, DIGIT);
                 ime.onPress(k, () -> { typist.symbol(d); afterEdit(); });
+                if (split && i == 6) gap(row);
                 add(row, k, 1);
             }
         }
@@ -318,7 +337,10 @@ final class LetterPanel extends LinearLayout {
                 }
             }
             Key first = null, last = null;
+            // where the right hand starts: qwert|yuiop, asdfg|hjkl, zxcv|bnm
+            int half = which != LETTERS ? (rows[r].length() + 1) / 2 : r == 2 ? 4 : 5;
             for (int i = 0; i < rows[r].length(); i++) {
+                if (split && i == half) gap(row);
                 final String ch = String.valueOf(rows[r].charAt(i));
                 if (which == LETTERS) {
                     Key k = letter(ch, r, i);
@@ -368,7 +390,19 @@ final class LetterPanel extends LinearLayout {
             @Override public void done() { post(LetterPanel.this::swapLanguage); }
         });
         else ime.spaceBar(space, tap);
-        add(row, space, 4.45f);
+        if (split) { // a space bar for each thumb
+            add(row, space, 2.45f);
+            gap(row);
+            TextView other = ime.textKey("", 12, 0xFFB9BBC4);
+            skin(other, KEY);
+            other.setContentDescription("Right space");
+            if (two) ime.spaceBar(other, tap, new DictateIME.Slide() {
+                @Override public void over(boolean on) { space.setText(name(greek != on)); }
+                @Override public void done() { post(LetterPanel.this::swapLanguage); }
+            });
+            else ime.spaceBar(other, tap);
+            add(row, other, 2);
+        } else add(row, space, 4.45f);
         if (which == EMOJI) add(row, backKey(), 1.1f);
         else add(row, new Key(".", greek && which == LETTERS ? "!,.;" : "!,.?", greek && which == LETTERS ? ",;!" : ",!?"), 1);
         ImageView enter = ime.iconKey(R.drawable.ic_enter, 0, "Enter");
@@ -611,6 +645,44 @@ final class LetterPanel extends LinearLayout {
         v.setBackground(new InsetDrawable(v.getBackground(), ime.dp(1), ime.dp(2), ime.dp(1), ime.dp(2)));
         v.setPadding(l, t, l, b);
         row.addView(v, new LayoutParams(0, -1, weight));
+    }
+
+    private void gap(LinearLayout row) {
+        row.addView(new View(getContext()), new LayoutParams(0, -1, GAP));
+    }
+
+    /** Big digits for PINs, amounts and phone numbers. */
+    private void buildPad() {
+        EditorInfo ei = ime.getCurrentInputEditorInfo();
+        boolean phone = ei != null && (ei.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_PHONE;
+        String[][] pad = {{"1", "2", "3", null}, {"4", "5", "6", phone ? "+" : "-"}, {"7", "8", "9", phone ? "#" : ","},
+                {"ABC", "0", phone ? "*" : ".", null}};
+        int height = tallRow;
+        for (int r = 0; r < 4; r++) {
+            LinearLayout row = row(height);
+            if (split) gap(row); // no halves here: the pad sits in the middle
+            for (int i = 0; i < 4; i++) {
+                final String ch = pad[r][i];
+                if (ch == null) {
+                    if (r == 0) add(row, backKey(), 1);
+                    else {
+                        ImageView enter = ime.iconKey(R.drawable.ic_enter, 0, "Enter");
+                        enterKey = enter;
+                        tintEnter();
+                        ime.onPress(enter, () -> { typist.enter(); afterEdit(); });
+                        add(row, enter, 1);
+                    }
+                } else if (ch.equals("ABC")) {
+                    add(row, page(ch, LETTERS), 1.3f);
+                } else {
+                    TextView k = ime.textKey(ch, i < 3 ? 26 : 21, 0xFFFFFFFF);
+                    skin(k, i < 3 && (r < 3 || i == 1) ? KEY : DIGIT);
+                    ime.onPress(k, () -> { typist.symbol(ch); afterEdit(); });
+                    add(row, k, i < 3 ? 1.3f : 1);
+                }
+            }
+            if (split) gap(row);
+        }
     }
 
     private View edge(LinearLayout row) {
