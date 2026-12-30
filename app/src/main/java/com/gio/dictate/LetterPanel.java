@@ -672,6 +672,7 @@ final class LetterPanel extends LinearLayout {
             if (k.isLetter && !ime.isPrivateField()) bubble(k);
             ui.postDelayed(holding, Prefs.hold(ime));
             downAt = e.getEventTime();
+            upAt = 0; // not lifted yet
         } else if (a == MotionEvent.ACTION_MOVE) {
             if (held != k) return true;
             if (over.choices != null) {
@@ -747,8 +748,11 @@ final class LetterPanel extends LinearLayout {
             afterEdit();
         } else if (swiping) {
             swiping = false;
-            // a quick tap that slipped a little is still a tap
-            boolean slipped = upAt - downAt < 130 && Math.hypot(endX - downX, endY - downY) < unit * 1.3f;
+            // a quick tap that slipped a little is still a tap. When the next thumb lands before this one has lifted,
+            // the two are rolling: that is typing, unless this one has drawn a long way
+            boolean lifted = upAt >= downAt;
+            boolean slipped = lifted ? upAt - downAt < 130 && Math.hypot(endX - downX, endY - downY) < unit * 1.3f
+                    : points < 2 || Math.hypot(path[points * 2 - 2] * unit - downX, path[points * 2 - 1] * unit - downY) < unit * 1.8f;
             if (slipped || !typist.swipe(path, points, greek, shift)) { commit(k, downX, downY); return; }
             if (shift == 1) shift = 0;
             afterEdit();
